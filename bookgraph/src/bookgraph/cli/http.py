@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 from typing import Annotated
 
@@ -23,12 +25,23 @@ def serve_http(
         str | None,
         typer.Option("--bearer-token", help="Require this bearer token for every request."),
     ] = None,
+    translation_action_token: Annotated[
+        str | None,
+        typer.Option(
+            "--translation-action-token",
+            help="Require this explicit capability for translation-generation requests.",
+        ),
+    ] = None,
     allowed_origin: Annotated[
         list[str] | None,
         typer.Option("--allowed-origin", help="Allowed CORS origin; repeat for multiple origins."),
     ] = None,
 ) -> None:
     """Serve browser-safe read endpoints and reading-plan progress over REST."""
+    translation_action_token = translation_action_token or os.environ.get(
+        "BOOKGRAPH_TRANSLATION_ACTION_TOKEN", ""
+    ).strip() or None
+
 
     if port < 1 or port > 65535:
         raise typer.BadParameter("--port must be between 1 and 65535")
@@ -41,7 +54,12 @@ def serve_http(
     workspace = WorkspacePaths(workspace_path.expanduser().resolve())
     origins = tuple(allowed_origin) if allowed_origin else None
     uvicorn.run(
-        create_app(workspace, bearer_token=bearer_token, allowed_origins=origins),
+        create_app(
+            workspace,
+            bearer_token=bearer_token,
+            translation_action_token=translation_action_token,
+            allowed_origins=origins,
+        ),
         host=host,
         port=port,
     )

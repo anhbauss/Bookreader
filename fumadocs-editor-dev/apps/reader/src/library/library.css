@@ -71,3 +71,5 @@
   .book-rail-arrow.previous { left: -11px; }
   .book-rail-arrow.next { right: -11px; }
 }
+
+.mineru-paths { max-height:calc(100dvh - 40px);overflow-y:auto; }.mineru-paths [role="alert"] { color:#a32929; }.mineru-paths [role="status"] { line-height:1.6; }

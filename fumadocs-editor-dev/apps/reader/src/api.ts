@@ -83,12 +83,18 @@ interface ApiErrorPayload {
   message?: string;
 }
 
-type RuntimeApiConfig = { baseUrl: string; bearerToken?: string };
+type RuntimeApiConfig = { baseUrl: string; bearerToken?: string; translationActionToken?: string };
 
 function runtimeApiConfig(): RuntimeApiConfig | null {
   if (typeof window === "undefined") return null;
   const config = (window as Window & { __BOOKGRAPH_API__?: RuntimeApiConfig }).__BOOKGRAPH_API__;
-  return config?.baseUrl ? { baseUrl: config.baseUrl.replace(/\/$/, ""), bearerToken: config.bearerToken } : null;
+  return config?.baseUrl
+    ? {
+      baseUrl: config.baseUrl.replace(/\/$/, ""),
+      bearerToken: config.bearerToken,
+      translationActionToken: config.translationActionToken,
+    }
+    : null;
 }
 
 function apiBaseUrl(): string {
@@ -119,10 +125,16 @@ export function saveReadingPosition(docId: string, sectionId: string | null): Pr
   });
 }
 
-export function setRuntimeApiBaseUrl(baseUrl: string | null): void {
+export function setRuntimeApiBaseUrl(baseUrl: string | null, translationActionToken?: string): void {
   const current = window as Window & { __BOOKGRAPH_API__?: RuntimeApiConfig };
-  if (baseUrl) current.__BOOKGRAPH_API__ = { baseUrl };
-  else delete current.__BOOKGRAPH_API__;
+  if (baseUrl) {
+    current.__BOOKGRAPH_API__ = {
+      baseUrl,
+      ...(translationActionToken ? { translationActionToken } : {}),
+    };
+  } else {
+    delete current.__BOOKGRAPH_API__;
+  }
 }
 
 class ApiRequestError extends Error {
@@ -145,6 +157,16 @@ export async function request<T>(path: string, init?: RequestInit, baseUrl = api
 
 function requireSafe(value: string, label: string): void {
   if (!isSafeRouteSegment(value)) throw new Error(`Invalid ${label}`);
+}
+
+function requireTranslationLanguage(language: string): void {
+  if (!/^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(language)) throw new Error("Invalid translation language");
+}
+
+function translationActionHeaders(): HeadersInit {
+  const token = runtimeApiConfig()?.translationActionToken;
+  if (!token) throw new Error("Translation generation is not approved for this reader.");
+  return { "Content-Type": "application/json", "X-BookGraph-Translation-Action": token };
 }
 
 export async function getDocumentReadingProgress(docId: string): Promise<ReadingProgress> {
@@ -181,7 +203,7 @@ export function getSectionTranslation(
 ): Promise<SectionTranslation> {
   requireSafe(docId, "document id");
   requireSafe(sectionId, "section id");
-  if (!/^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(language)) throw new Error("Invalid translation language");
+  requireTranslationLanguage(language);
   return request<SectionTranslation>(
     `/api/documents/${encodeURIComponent(docId)}/sections/${encodeURIComponent(sectionId)}/translations/${encodeURIComponent(language)}`,
   );
@@ -269,7 +291,7 @@ export function acceptSectionRepair(
 
 export function getTranslationCoverage(docId: string, language: string): Promise<TranslationCoverage> {
   requireSafe(docId, "document id");
-  if (!/^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(language)) throw new Error("Invalid translation language");
+  requireTranslationLanguage(language);
   return request<TranslationCoverage>(
     `/api/documents/${encodeURIComponent(docId)}/translations/${encodeURIComponent(language)}/coverage`,
   );
@@ -278,9 +300,10 @@ export function getTranslationCoverage(docId: string, language: string): Promise
 export function startTranslationCoverage(docId: string, language: string, percent: number): Promise<TranslationCoverage> {
   if (!Number.isInteger(percent) || percent < 1 || percent > 100) throw new Error("Translation coverage must be between 1 and 100 percent");
   requireSafe(docId, "document id");
+  requireTranslationLanguage(language);
   return request<TranslationCoverage>(
     `/api/documents/${encodeURIComponent(docId)}/translations/${encodeURIComponent(language)}/coverage`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent }) },
+    { method: "POST", headers: translationActionHeaders(), body: JSON.stringify({ percent }) },
   );
 }
 
@@ -296,18 +319,20 @@ export function completeDocumentReading(docId: string): Promise<MarkReadResult> 
 export function translateNextSection(docId: string, language: string, currentSectionId: string): Promise<TranslationCoverage> {
   requireSafe(docId, "document id");
   requireSafe(currentSectionId, "section id");
+  requireTranslationLanguage(language);
   return request<TranslationCoverage>(
     `/api/documents/${encodeURIComponent(docId)}/translations/${encodeURIComponent(language)}/next`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current_section_id: currentSectionId }) },
+    { method: "POST", headers: translationActionHeaders(), body: JSON.stringify({ current_section_id: currentSectionId }) },
   );
 }
 
 export function retrySectionTranslation(docId: string, language: string, sectionId: string, force = false): Promise<TranslationCoverage> {
   requireSafe(docId, "document id");
   requireSafe(sectionId, "section id");
+  requireTranslationLanguage(language);
   return request<TranslationCoverage>(
     `/api/documents/${encodeURIComponent(docId)}/translations/${encodeURIComponent(language)}/retry`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ section_id: sectionId, force }) },
+    { method: "POST", headers: translationActionHeaders(), body: JSON.stringify({ section_id: sectionId, force }) },
   );
 }
 

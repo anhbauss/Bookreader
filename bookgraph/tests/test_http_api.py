@@ -224,6 +224,86 @@ def test_assets_are_scoped_to_document_images_directory(tmp_path: Path) -> None:
     assert unsupported.status_code == 404
 
 
+def test_section_asset_urls_serve_nested_staged_assets_without_path_leaks(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    nested = workspace.sources_parsed / "signals" / "nested"
+    nested.mkdir()
+    (nested / "table.jpg").write_bytes(b"nested-jpg")
+    (workspace.sources_parsed / "signals" / "document.json").write_text(
+        json.dumps(
+            {
+                "doc_id": "signals",
+                "title": "Signals",
+                "blocks": [
+                    CanonicalBlock(
+                        id="b0", type="table", text="Table 1.", asset_path="nested/table.jpg"
+                    ).model_dump()
+                ],
+                "metadata": {},
+            }
+        )
+    )
+
+    with TestClient(create_app(workspace)) as client:
+        section = client.get("/api/documents/signals/sections/signals.sampling")
+        url = section.json()["assets"][0]["url"]
+        served = client.get(url)
+
+    assert section.status_code == 200
+    assert url == "/api/assets/signals/nested/table.jpg"
+    assert served.status_code == 200
+    assert served.content == b"nested-jpg"
+    assert str(workspace.root) not in section.text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        ("GET", "/api/documents/signals/sections/signals.intro/translations/x", None),
+        ("GET", "/api/documents/signals/translations/x/coverage", None),
+        ("POST", "/api/documents/signals/translations/x/coverage", {"percent": 10}),
+        ("POST", "/api/documents/signals/translations/x/next", {"current_section_id": "signals.intro"}),
+        ("POST", "/api/documents/signals/translations/x/retry", {"section_id": "signals.intro"}),
+    ],
+)
+def test_translation_endpoints_reject_invalid_language_before_writing_state(
+    tmp_path: Path, method: str, path: str, payload: dict[str, object] | None
+) -> None:
+    workspace = _workspace(tmp_path)
+    with TestClient(create_app(workspace, translation_action_token="approved")) as client:
+        response = client.request(
+            method,
+            path,
+            json=payload,
+            headers={"X-BookGraph-Translation-Action": "approved"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"] == "validation_error"
+    assert not list(workspace.translation_coverage_root.glob("*"))
+
+
+def test_translation_generation_requires_an_approved_action_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("bookgraph.http_api.service.run_requested_translations", lambda *_args: None)
+    workspace = _workspace(tmp_path)
+    path = "/api/documents/signals/translations/vi/coverage"
+    with TestClient(create_app(workspace)) as client:
+        disabled = client.post(path, json={"percent": 10})
+    with TestClient(create_app(workspace, translation_action_token="approved")) as client:
+        missing = client.post(path, json={"percent": 10})
+        approved = client.post(
+            path,
+            json={"percent": 10},
+            headers={"X-BookGraph-Translation-Action": "approved"},
+        )
+
+    assert disabled.status_code == 403
+    assert missing.status_code == 403
+    assert approved.status_code == 200
+
+
 def test_mark_read_requires_a_plan_and_never_writes_section_content(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     source_before = (workspace.sources_sections / "signals" / "signals.intro.md").read_text()

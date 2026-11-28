@@ -35,7 +35,7 @@ def main() -> None:
         "--no-cache",
         "--python",
         str(python),
-        str(ROOT / "bookgraph") + "[http,desktop]",
+        str(ROOT / "bookgraph") + "[http,desktop,mcp]",
         "pyinstaller>=6.11,<7",
         "certifi",
     )
@@ -63,6 +63,8 @@ def main() -> None:
         "bookgraph",
         "--collect-submodules",
         "uvicorn",
+        "--collect-submodules",
+        "fastmcp",
         "--collect-all",
         "pypdfium2",
         "--collect-all",

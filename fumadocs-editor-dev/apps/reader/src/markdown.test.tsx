@@ -14,6 +14,12 @@ describe("MarkdownArticle math rendering", () => {
     ).toBe("![Figure](/api/assets/signals/figure%20one.jpg)");
   });
 
+  it("preserves nested staged asset paths", () => {
+    expect(
+      resolveBookGraphImageLinks("![Table](images/tables/table 1.jpg)", "signals"),
+    ).toBe("![Table](/api/assets/signals/tables/table%201.jpg)");
+  });
+
   it("typesets inline LaTeX with KaTeX", () => {
     const html = renderToStaticMarkup(<MarkdownArticle source="The value is $\\frac{1}{2}$." />);
 
@@ -162,6 +168,13 @@ describe("MinerU Markdown compatibility", () => {
 
   it("typesets dollar math inside an HTML table", () => {
     expect(render('<table><tr><td>$\\frac{1}{2}$</td></tr></table>')).toContain('class="mfrac"');
+  });
+
+  it("renders ordinary math alongside a raw HTML table without crashing", () => {
+    const html = render("Text $x$.\n\n<table><tr><td>$a$ and $b$</td></tr></table>\n\n$$\nx=1\n$$");
+    expect(html).toContain("<table>");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain("Text");
   });
 
   it("supports alternate TeX delimiters and embedded environments", () => {

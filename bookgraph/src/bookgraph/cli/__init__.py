@@ -21,6 +21,8 @@ from bookgraph.cli import (  # noqa: E402,F401
     ingest_pipeline,
     llmwiki,
     mcp,
+    reader_bridge,
+    reader_mcp,
     mdx,
     mineru_assist,
     parse,

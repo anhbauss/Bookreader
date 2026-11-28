@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopApi } from "./desktop";
-import { apiUrl, getDocumentReadingProgress, request, setRuntimeApiBaseUrl } from "./api";
+import { apiUrl, getDocumentReadingProgress, request, setRuntimeApiBaseUrl, startTranslationCoverage } from "./api";
 import { resolveBookGraphImageLinks } from "./markdown";
 
 afterEach(() => {
@@ -24,8 +24,9 @@ describe("desktop sidecar endpoint", () => {
   });
 
   it("restores the native endpoint when bootstrapping after a refresh", async () => {
-    const invoke = vi.fn().mockImplementation(async (command) => command === "get_reader_api_base_url"
-      ? "http://127.0.0.1:54322" : { displayName: "Reader" });
+    const invoke = vi.fn().mockImplementation(async (command) => command === "get_reader_api_config"
+      ? { baseUrl: "http://127.0.0.1:54322", translationActionToken: "approved-capability" }
+      : { displayName: "Reader" });
     vi.stubGlobal("__TAURI__", { core: { invoke } });
     await desktopApi().getAppSettings();
     expect(apiUrl("/api/documents")).toBe("http://127.0.0.1:54322/api/documents");
@@ -36,6 +37,24 @@ describe("desktop sidecar endpoint", () => {
     vi.stubGlobal("__TAURI__", { core: { invoke } });
     await expect(desktopApi().openBook("book")).rejects.toThrow("Credential missing");
     expect(apiUrl("/api/documents")).toBe("/api/documents");
+  });
+
+  it("forwards a host-approved translation action capability", async () => {
+    const invoke = vi.fn().mockResolvedValue({
+      docId: "book",
+      sectionId: "book.chapter",
+      apiBaseUrl: "http://127.0.0.1:54321",
+      translationActionToken: "approved-capability",
+    });
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("__TAURI__", { core: { invoke } });
+    vi.stubGlobal("fetch", fetch);
+
+    await desktopApi().openBook("book");
+    await startTranslationCoverage("book", "vi", 10);
+
+    expect(new Headers(fetch.mock.calls[0][1].headers).get("X-BookGraph-Translation-Action"))
+      .toBe("approved-capability");
   });
 });
 

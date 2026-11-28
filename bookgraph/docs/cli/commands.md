@@ -8,6 +8,7 @@ Status terms:
 
 ## Global CLI behavior
 
+
 - Commands must prefer explicit paths over implicit global state.
 - Write commands must print the main artifact path they wrote.
 - Failed commands must exit non-zero and include the offending path/plugin/name in the error text.
@@ -1815,3 +1816,55 @@ doc_id: <doc_id>
 sections: <section_count>
 wiki: <workspace>/wiki/books/<doc_id>
 ```
+
+## Offline reader pipeline
+
+**Status:** Implemented.
+
+Prepare a Markdown-folder book for the reader with one deterministic command:
+
+```bash
+bookgraph ingest-pipeline /path/to/input-folder \
+  --output /path/to/workspace \
+  --doc-id <doc_id> \
+  --target-level 2 \
+  --daily-sections 1
+```
+
+`input-folder` contains the Markdown source and any local image directories. The
+command stages allowlisted local images, parses the staged Markdown, segments it
+at the requested heading level, builds the configured index, and creates the
+reading plan. It writes canonical reader content below:
+
+```text
+sources/parsed/<doc_id>/
+sources/sections/<doc_id>/
+indexes/
+reading_plans/<doc_id>.json
+```
+
+It does not fetch remote assets or build executable reader content. Missing local
+image evidence is reported as a warning while the original reference is retained.
+
+Build optional distribution MDX from the canonical sections only when a static
+consumer needs it:
+
+```bash
+bookgraph build-mdx /path/to/workspace <doc_id> \
+  --output-dir /path/to/generated-mdx
+```
+
+The BookGraph reader itself loads canonical sections through the HTTP API rather
+than evaluating generated MDX at runtime. Run the loopback API with the optional
+HTTP dependency installed:
+
+```bash
+bookgraph serve-http /path/to/workspace --host 127.0.0.1 --port 8000
+```
+
+`serve-http` is loopback by default. A desktop host that creates an HTTP bearer
+capability supplies it with `--bearer-token`; browser development through the Vite
+proxy may intentionally omit it. Translation-generation POST requests remain
+disabled unless the host also provides a distinct
+`BOOKGRAPH_TRANSLATION_ACTION_TOKEN` or `--translation-action-token` capability.
+

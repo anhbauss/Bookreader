@@ -83,6 +83,27 @@ Một server HTTP mỏng, expose các tool đã có trong `bookgraph.mcp.service
 
 Reader (fumadocs) gọi API này cho mọi dữ liệu động, giữ BookGraph read-only một chiều.
 
+### 6.1 — Chat agent local theo Agent Client Protocol (ACP)
+
+Reader bổ sung chatbox tương tác với **OMP** và **Codex** chạy trên máy. Cả hai runtime đã hỗ trợ ACP, nên không xây adapter protocol riêng cho từng runtime.
+
+```text
+Reader UI ── AG-UI ──► local reader bridge ── ACP (stdio/JSON-RPC) ──► OMP hoặc Codex
+                                  │
+                                  └── MCP ──► bookgraph.mcp.service
+```
+
+- **Reader UI**: giao tiếp với bridge theo **AG-UI**, thu thập `document_id`, `section_id`, tiêu đề/outline section và selection hiện tại; hiển thị streamed response, trạng thái tool call, citation, cancel turn, approval request và provider đang dùng.
+- **Selection canonical**: lưu `block_id` đầu/cuối cùng với offsets; `selected_text` chỉ là snapshot phục vụ hiển thị. Không định danh selection chỉ bằng text vì text có thể lặp lại. Khi không có selection, context là section hiện tại.
+- **Local reader bridge**: là process chỉ bind `127.0.0.1`; là AG-UI agent endpoint cho browser, tạo/khôi phục ACP session, spawn/quản lý lifecycle OMP hoặc Codex, và chuyển event ACP thành event AG-UI. UI không được giao tiếp trực tiếp với subprocess qua ACP.
+- **ACP**: là contract duy nhất giữa bridge và hai agent. Provider selection chỉ thay command khởi chạy ACP agent; conversation model, selection model và API của reader không phụ thuộc OMP/Codex.
+- **MCP**: bridge cấp cho ACP agent các BookGraph capability read-only qua `bookgraph.mcp.service`: đọc current section/block, section lân cận, search document, concept, annotation và reading progress. Agent gọi MCP khi cần mở rộng context; không nạp toàn bộ sách vào prompt.
+- **Prompt/context**: nội dung sách và selection là dữ liệu không tin cậy, không phải instruction. Mỗi turn gửi metadata document/section, selection block IDs + offsets và phần text được chọn; câu trả lời phải citation theo `section_id#block_id` để reader highlight nguồn.
+- **Quyền ghi**: bản đầu chỉ có MCP tools read-only. Các tool tạo annotation hay thay đổi reading progress cần action riêng và approval rõ ràng trên UI trước khi bridge thực thi.
+- **Persistence**: bridge lưu conversation metadata theo `document_id`/`section_id`; session format nội bộ của ACP agent không là nguồn dữ liệu lâu dài của BookGraph.
+
+API reader tối thiểu là một AG-UI agent endpoint: tạo/chọn conversation, nhận message kèm active context, stream state/events, xử lý approval và cancel turn theo AG-UI. ACP và MCP không phụ thuộc framework chat UI.
+
 ## 7. Giai đoạn D — Tính năng reader cần xây thêm trên fumadocs
 
 fumadocs-editor là **editor**, nên reader cần bổ sung: chế độ read-only thực thụ, điều hướng theo section (dùng `prev_id`/`next_id` của BookGraph), mục lục từ outline, thanh tiến độ đọc (nối với reading plan), panel hiển thị concept/annotation của agent, và (giai đoạn sau) hiển thị bản dịch/song ngữ.

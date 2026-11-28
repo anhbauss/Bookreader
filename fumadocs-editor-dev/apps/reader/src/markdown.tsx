@@ -221,9 +221,12 @@ function DisplayMath({
 export function resolveBookGraphImageLinks(source: string, docId: string): string {
   const safeDocId = encodeURIComponent(docId);
   return source.replace(
-    /(!\[[^\]]*\]\()\.?(?:\/)?images\/([^)]*?)(?=\))/g,
-    (_match, prefix: string, basename: string) =>
-      `${prefix}${apiUrl(`/api/assets/${safeDocId}/${encodeURIComponent(basename.trim())}`)}`,
+    /(!\[[^\]]*\]\()\.?\/?images\/([^)]*?)(?=\))/g,
+    (match, prefix: string, assetPath: string) => {
+      const parts = assetPath.trim().split("/");
+      if (!parts.every((part) => part && part !== "." && part !== ".." && !part.includes("\\"))) return match;
+      return `${prefix}${apiUrl(`/api/assets/${safeDocId}/${parts.map(encodeURIComponent).join("/")}`)}`;
+    },
   );
 }
 
@@ -309,7 +312,7 @@ function Article({ source, sourceBlocks = [], className = "", onRepairContent, s
     repair: onRepairContent,
     contextFor: (content) => `--- TARGET ---\n${content}\n--- END TARGET ---\n\n${workingSource.slice(0, 2_000)}`,
     regionFor: (position, expanded) => {
-      let start = position?.start.offset, end = position?.end.offset;
+      let start = position?.start?.offset, end = position?.end?.offset;
       if (start === undefined || end === undefined) return null;
       if (expanded) {
         const index = parseState.ranges.findIndex((range) => range.start <= start! && range.end >= end!);

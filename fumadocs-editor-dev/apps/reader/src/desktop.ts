@@ -17,6 +17,11 @@ export type AppSettings = {
 
 export type ProviderModel = { id: string; name: string };
 
+export type ReaderApiConfig = {
+  bridgeUrl: string | null;
+  bridgeCapabilityToken: string | null;
+};
+
 export type CredentialStatus = {
   configured: boolean;
   maskedSuffix: string | null;
@@ -61,6 +66,13 @@ export type MinerUPreparation = {
   batches: MinerUBatch[];
 };
 
+export type MinerUProgress = {
+  status: "uploaded" | "running" | "downloaded" | "ready" | "failed";
+  message: string;
+  completedBatches: number;
+  totalBatches: number;
+};
+
 export type DesktopApi = {
   getAppSettings(): Promise<AppSettings>;
   saveAppSettings(settings: AppSettings): Promise<AppSettings>;
@@ -73,14 +85,20 @@ export type DesktopApi = {
   createLibraryFolder(parentPath: string, folderName: string): Promise<string>;
   selectBookPdf(): Promise<string | null>;
   prepareMinerUBook(pdfPath: string, title: string): Promise<MinerUPreparation>;
+  getMinerUCredentialStatus(): Promise<CredentialStatus>;
+  saveMinerUToken(token: string): Promise<CredentialStatus>;
+  deleteMinerUToken(): Promise<void>;
+  importMinerUStep(workspacePath: string, retry?: boolean): Promise<MinerUProgress>;
   openLocalFolder(path: string): Promise<void>;
   organizeMinerUResults(workspacePath: string): Promise<string[]>;
   openMinerUWeb(): Promise<void>;
+  openMinerUTokenPage(): Promise<void>;
   getMinerUWorkspaceInfo(bookId: string): Promise<MinerUPreparation>;
   scanLibrary(): Promise<LibraryInventory>;
   removeBook(bookId: string): Promise<void>;
   enrichBookMetadata(bookId: string, force?: boolean): Promise<{ doc_id: string; ai_status: string; error: string | null }>;
-  openBook(bookId: string): Promise<{ docId: string; sectionId: string }>;
+  openBook(bookId: string): Promise<{ docId: string; sectionId: string; bridgeUrl?: string | null; bridgeCapabilityToken?: string | null }>;
+  getReaderApiConfig(): Promise<ReaderApiConfig>;
   backToLibrary(): Promise<void>;
 };
 
@@ -173,14 +191,20 @@ function browserApi(): DesktopApi {
     },
     async selectBookPdf() { throw new Error("PDF selection is available in the desktop application."); },
     async prepareMinerUBook() { throw new Error("Book preparation is available in the desktop application."); },
+    async getMinerUCredentialStatus() { return { configured: false, maskedSuffix: null }; },
+    async saveMinerUToken() { throw new Error("Connect MinerU in the desktop application."); },
+    async deleteMinerUToken() { throw new Error("Manage MinerU in the desktop application."); },
+    async importMinerUStep() { throw new Error("Automatic import requires the desktop application."); },
     async openLocalFolder() { throw new Error("Opening a local folder is available in the desktop application."); },
     async organizeMinerUResults() { throw new Error("MinerU result organization is available in the desktop application."); },
     async openMinerUWeb() { throw new Error("MinerU Web is available in the desktop application."); },
+    async openMinerUTokenPage() { window.open("https://mineru.net/apiManage/token", "_blank", "noopener,noreferrer"); },
     async getMinerUWorkspaceInfo() { throw new Error("MinerU workspace information is available in the desktop application."); },
     async scanLibrary() { return { libraryName: null, books: [] }; },
     async removeBook() { throw new Error("Removing a book requires the desktop application."); },
     async enrichBookMetadata() { throw new Error("AI book details require the desktop application."); },
     async openBook() { throw new Error("Opening a local BookGraph workspace requires the desktop application."); },
+    async getReaderApiConfig() { return { bridgeUrl: null, bridgeCapabilityToken: null }; },
     async backToLibrary() {},
   };
 }
@@ -189,9 +213,9 @@ function tauriApi(invoke: TauriInvoke): DesktopApi {
   return {
     getAppSettings: async () => {
       const settings = await invoke<AppSettings>("get_app_settings");
-      // Restore the endpoint after refreshing a reader window as well as opening a book.
-      const baseUrl = await invoke<string | null>("get_reader_api_base_url").catch(() => null);
-      setRuntimeApiBaseUrl(baseUrl);
+      // Restore the endpoint and approved action capability after refreshing a reader window.
+      const readerApi = await invoke<{ baseUrl: string; translationActionToken: string } | null>("get_reader_api_config").catch(() => null);
+      setRuntimeApiBaseUrl(readerApi?.baseUrl ?? null, readerApi?.translationActionToken);
       return settings;
     },
     saveAppSettings: (settings) => invoke<AppSettings>("save_app_settings", { settings }),
@@ -204,17 +228,36 @@ function tauriApi(invoke: TauriInvoke): DesktopApi {
     createLibraryFolder: (parentPath, folderName) => invoke<string>("create_library_folder", { parentPath, folderName }),
     selectBookPdf: () => invoke<string | null>("select_book_pdf"),
     prepareMinerUBook: (pdfPath, title) => invoke<MinerUPreparation>("prepare_mineru_book", { pdfPath, title }),
+    getMinerUCredentialStatus: () => invoke<CredentialStatus>("get_mineru_credential_status"),
+    saveMinerUToken: (token) => invoke<CredentialStatus>("save_mineru_token", { token }),
+    deleteMinerUToken: () => invoke<void>("delete_mineru_token"),
+    importMinerUStep: (workspacePath, retry = false) => invoke<MinerUProgress>("import_mineru_step", { workspacePath, retry }),
     openLocalFolder: (path) => invoke<void>("open_local_folder", { path }),
     organizeMinerUResults: (workspacePath) => invoke<string[]>("organize_mineru_results", { workspacePath }),
     openMinerUWeb: () => invoke<void>("open_mineru_web"),
+    openMinerUTokenPage: () => invoke<void>("open_mineru_token_page"),
     getMinerUWorkspaceInfo: (bookId) => invoke<MinerUPreparation>("get_mineru_workspace_info", { bookId }),
     scanLibrary: () => invoke<LibraryInventory>("scan_library"),
     removeBook: (bookId) => invoke<void>("remove_book", { bookId }),
     enrichBookMetadata: (bookId, force = false) => invoke("enrich_book_metadata", { bookId, force }),
     openBook: async (bookId) => {
-      const target = await invoke<{ docId: string; sectionId: string; apiBaseUrl?: string }>("open_book", { bookId });
-      setRuntimeApiBaseUrl(target.apiBaseUrl ?? null);
+      const target = await invoke<{
+        docId: string;
+        sectionId: string;
+        apiBaseUrl?: string;
+        translationActionToken?: string;
+        bridgeUrl?: string | null;
+        bridgeCapabilityToken?: string | null;
+      }>("open_book", { bookId });
+      setRuntimeApiBaseUrl(target.apiBaseUrl ?? null, target.translationActionToken);
       return target;
+    },
+    getReaderApiConfig: async () => {
+      const config = await invoke<{ bridgeUrl?: unknown; bridgeCapabilityToken?: unknown } | null>("get_reader_api_config").catch(() => null);
+      return {
+        bridgeUrl: typeof config?.bridgeUrl === "string" ? config.bridgeUrl : null,
+        bridgeCapabilityToken: typeof config?.bridgeCapabilityToken === "string" ? config.bridgeCapabilityToken : null,
+      };
     },
     backToLibrary: async () => {
       await invoke<void>("back_to_library");

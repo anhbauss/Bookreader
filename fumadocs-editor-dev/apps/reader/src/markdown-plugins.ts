@@ -40,13 +40,15 @@ export function remarkMineru({ onRanges }: { onRanges: (ranges: SourceRange[]) =
   return (tree: Root, file: { value: unknown }) => {
     const source = String(file.value);
     onRanges(tree.children.flatMap((node) => {
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       return start === undefined || end === undefined ? [] : [{ start, end }];
     }));
     visit(tree, (node, index, parent) => {
       if (node.type === "code" || node.type === "inlineCode" || node.type === "math" || node.type === "inlineMath") return SKIP;
       if (node.type === "paragraph" && parent && index !== undefined) {
-        const raw = source.slice(node.position?.start.offset, node.position?.end.offset).trim();
+        const start = node.position?.start?.offset, end = node.position?.end?.offset;
+        if (start === undefined || end === undefined) return;
+        const raw = source.slice(start, end).trim();
         const bracket = /^\\\[([\s\S]*)\\\]$/.exec(raw);
         if (bracket || (node.children.every((child) => child.type === "text" || child.type === "emphasis" || child.type === "strong") && rawMath(raw))) {
           parent.children[index] = mathNode(bracket?.[1] ?? legacyMath(raw), true, node.position);
@@ -54,7 +56,7 @@ export function remarkMineru({ onRanges }: { onRanges: (ranges: SourceRange[]) =
         }
       }
       if (node.type !== "text" || !parent || index === undefined) return;
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       if (start === undefined || end === undefined) return;
       const raw = source.slice(start, end);
       // Alternate TeX delimiters and complete environments outside $...$.
@@ -97,7 +99,7 @@ export function rehypeMineru({ source }: { source: string }) {
   return (tree: HtmlRoot) => {
     const htmlTables: SourceRange[] = [];
     visit(tree, "element", (node) => {
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       if (node.tagName === "table" && start !== undefined && end !== undefined && source.slice(start, start + 6).toLowerCase() === "<table") {
         htmlTables.push({ start, end });
       }
@@ -118,7 +120,9 @@ export function rehypeMineru({ source }: { source: string }) {
       // has already become code nodes and is excluded above.
       const children: Element["children"] = [];
       for (const child of node.children) {
-        if (child.type !== "text" || !htmlTables.some((range) => (child.position?.start.offset ?? -1) >= range.start && (child.position?.end.offset ?? Infinity) <= range.end)) {
+        // rehype-raw can give generated text a position with missing endpoints.
+        // Preserve that text without inventing offsets into the original source.
+        if (child.type !== "text" || !htmlTables.some((range) => (child.position?.start?.offset ?? -1) >= range.start && (child.position?.end?.offset ?? Infinity) <= range.end)) {
           children.push(child); continue;
         }
         const pattern = /(?<!\\)\$\$([\s\S]*?)\$\$|(?<!\\)\$([^$\n]+)\$|\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g;

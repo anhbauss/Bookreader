@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use keyring::Entry;
-use std::io::Write;
+use rand::RngCore;
+use std::io::{Read, Write};
 use std::process::Stdio;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, net::{TcpListener, TcpStream}, path::{Path, PathBuf}, process::{Child, Command}, sync::Mutex, thread, time::Duration};
@@ -120,7 +121,18 @@ struct DesktopState {
     open_books: Mutex<HashMap<String, BookTarget>>,
     book_workspaces: Mutex<HashMap<String, PathBuf>>,
     reader_server: Mutex<Option<Child>>,
-    reader_base_url: Mutex<Option<String>>,
+    reader_mcp_server: Mutex<Option<Child>>,
+    reader_bridge_server: Mutex<Option<Child>>,
+    reader_api: Mutex<Option<ReaderApiConfig>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReaderApiConfig {
+    base_url: String,
+    translation_action_token: String,
+    bridge_url: String,
+    bridge_capability_token: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -130,6 +142,12 @@ struct BookTarget {
     section_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translation_action_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bridge_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bridge_capability_token: Option<String>,
 }
 
 fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -359,8 +377,8 @@ fn save_app_settings(app: AppHandle, settings: AppSettings) -> Result<AppSetting
 fn get_credential_status() -> Result<CredentialStatus, String> { credential_status() }
 
 #[tauri::command]
-fn get_reader_api_base_url(state: State<DesktopState>) -> Result<Option<String>, String> {
-    state.reader_base_url.lock().map(|url| url.clone()).map_err(|_| "Unable to access reader endpoint.".to_owned())
+fn get_reader_api_config(state: State<DesktopState>) -> Result<Option<ReaderApiConfig>, String> {
+    state.reader_api.lock().map(|api| api.clone()).map_err(|_| "Unable to access reader endpoint.".to_owned())
 }
 
 #[tauri::command]
@@ -378,6 +396,77 @@ fn delete_translation_api_key() -> Result<CredentialStatus, String> {
         Ok(()) | Err(keyring::Error::NoEntry) => credential_status(),
         Err(error) => Err(format!("Unable to remove API key: {error}")),
     }
+}
+
+fn mineru_credential_entry() -> Result<Entry, String> {
+    Entry::new(KEYRING_SERVICE, "mineru-api-token")
+        .map_err(|_| "Secure credential store is unavailable.".to_owned())
+}
+
+#[tauri::command]
+fn get_mineru_credential_status() -> Result<CredentialStatus, String> {
+    match mineru_credential_entry()?.get_password() {
+        Ok(value) if !value.trim().is_empty() => Ok(CredentialStatus {
+            configured: true,
+            masked_suffix: Some(value.chars().rev().take(4).collect::<String>().chars().rev().collect()),
+        }),
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(CredentialStatus { configured: false, masked_suffix: None }),
+        Err(_) => Err("Unable to read the saved MinerU token.".to_owned()),
+    }
+}
+
+#[tauri::command]
+fn save_mineru_token(token: String) -> Result<CredentialStatus, String> {
+    let token = token.trim();
+    if token.is_empty() || token.chars().any(char::is_whitespace) {
+        return Err("Enter a valid MinerU API token.".to_owned());
+    }
+    mineru_credential_entry()?.set_password(token)
+        .map_err(|_| "Unable to save the MinerU token securely.".to_owned())?;
+    get_mineru_credential_status()
+}
+
+#[tauri::command]
+fn delete_mineru_token() -> Result<(), String> {
+    match mineru_credential_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Unable to remove the MinerU token.".to_owned()),
+    }
+}
+
+#[tauri::command]
+async fn import_mineru_step(app: AppHandle, workspace_path: String, retry: bool) -> Result<serde_json::Value, String> {
+    let workspace = canonical_directory(Path::new(&workspace_path))?;
+    let library = read_settings(&app)?.library_root.ok_or_else(|| "Choose a library first.".to_owned())?;
+    if workspace.parent() != Some(canonical_directory(Path::new(&library))?.as_path()) {
+        return Err("Select a book in your current library.".to_owned());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let token = mineru_credential_entry()?.get_password()
+            .map_err(|_| "Connect your MinerU API token first.".to_owned())?;
+        #[cfg(not(debug_assertions))]
+        let mut command = { let mut command = bookgraph_command(); command.arg("--desktop-mineru-step"); command };
+        #[cfg(debug_assertions)]
+        let mut command = {
+            let mut command = Command::new("uv");
+            command.arg("--directory").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bookgraph"))
+                .args(["run", "--extra", "parsers", "python", "-m", "bookgraph.mineru_cloud"]);
+            command
+        };
+        let payload = serde_json::to_vec(&serde_json::json!({"workspace": workspace, "token": token, "retry": retry}))
+            .map_err(|_| "Unable to prepare MinerU request.".to_owned())?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|_| "Unable to start MinerU import.".to_owned())?;
+        child.stdin.take().ok_or_else(|| "Unable to send MinerU request.".to_owned())?
+            .write_all(&payload).map_err(|_| "Unable to send MinerU request.".to_owned())?;
+        let output = child.wait_with_output().map_err(|_| "Unable to read MinerU progress.".to_owned())?;
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "MinerU import returned an invalid response.".to_owned())?;
+        if !output.status.success() {
+            return Err(value.get("error").and_then(|v| v.as_str()).unwrap_or("MinerU import failed. Try again.").to_owned());
+        }
+        Ok(value)
+    }).await.map_err(|_| "MinerU import could not finish.".to_owned())?
 }
 
 #[tauri::command]
@@ -440,8 +529,9 @@ fn bookgraph_command() -> Command {
     {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../bookgraph");
         let mut command = Command::new("uv");
-        command.arg("--directory").arg(root)
-            .args(["run", "--extra", "parsers", "--extra", "http", "bookgraph"]);
+        command.arg("--directory").arg(root).args([
+            "run", "--extra", "parsers", "--extra", "http", "--extra", "mcp", "bookgraph",
+        ]);
         command
     }
 }
@@ -477,7 +567,12 @@ fn mineru_workspace_info(workspace_path: PathBuf) -> Result<MinerUPreparationVie
 }
 
 #[tauri::command]
-fn prepare_mineru_book(app: AppHandle, pdf_path: String, title: String) -> Result<MinerUPreparationView, String> {
+async fn prepare_mineru_book(app: AppHandle, pdf_path: String, title: String) -> Result<MinerUPreparationView, String> {
+    tauri::async_runtime::spawn_blocking(move || prepare_mineru_book_inner(app, pdf_path, title))
+        .await.map_err(|_| "PDF preparation could not finish.".to_owned())?
+}
+
+fn prepare_mineru_book_inner(app: AppHandle, pdf_path: String, title: String) -> Result<MinerUPreparationView, String> {
     let settings = read_settings(&app)?;
     let library_root = settings.library_root.ok_or_else(|| "Choose a library folder first.".to_owned())?;
     let output = run_mineru_assist(&[
@@ -502,6 +597,12 @@ fn get_mineru_workspace_info(book_id: String, state: State<DesktopState>) -> Res
 fn open_mineru_web() -> Result<(), String> {
     open::that("https://mineru.net/OpenSourceTools/Extractor")
         .map_err(|error| format!("Unable to open MinerU Web: {error}"))
+}
+
+#[tauri::command]
+fn open_mineru_token_page() -> Result<(), String> {
+    open::that("https://mineru.net/apiManage/token")
+        .map_err(|_| "Unable to open MinerU API management.".to_owned())
 }
 
 #[tauri::command]
@@ -564,7 +665,14 @@ fn scan_library(app: AppHandle, state: State<DesktopState>) -> Result<LibraryInv
             continue;
         };
         let section_count = fs::read_to_string(path.join("sources").join("sections").join(&doc_id).join("sections.jsonl")).map(|raw| raw.lines().count()).ok();
-        targets.insert(id.clone(), BookTarget { doc_id: doc_id.clone(), section_id, api_base_url: None });
+        targets.insert(id.clone(), BookTarget {
+            doc_id: doc_id.clone(),
+            section_id,
+            api_base_url: None,
+            translation_action_token: None,
+            bridge_url: None,
+            bridge_capability_token: None,
+        });
         let progress_percent = reading_progress_percent(&path, &doc_id);
         books.push(LibraryBook { id, title, folder_name, status: "ready".to_owned(), document_id: Some(doc_id), section_count, progress_percent, reason: None, display });
     }
@@ -609,18 +717,81 @@ async fn enrich_book_metadata(book_id: String, force: Option<bool>, app: AppHand
     }).await.map_err(|error| format!("Book details could not finish: {error}"))?
 }
 
-fn reader_command(workspace: &Path, settings: &AppSettings, api_key: &str, port: u16) -> Result<Command, String> {
+fn reader_command(
+    workspace: &Path,
+    settings: &AppSettings,
+    api_key: &str,
+    translation_action_token: &str,
+    port: u16,
+) -> Result<Command, String> {
     let (provider, base, model) = translation_connection(settings)?;
     let mut command = bookgraph_command();
     command.arg("serve-http")
         .arg(workspace).arg("--host").arg("127.0.0.1").arg("--port").arg(port.to_string())
         .args(["--allowed-origin", "http://localhost:5173", "--allowed-origin", "http://127.0.0.1:5173", "--allowed-origin", "tauri://localhost", "--allowed-origin", "http://tauri.localhost", "--allowed-origin", "https://tauri.localhost"])
-        // Credentials are passed only to the owned Python sidecar, never command-line args.
+        // Credentials and action capability are passed only to the owned Python sidecar.
         .env("BOOKGRAPH_TRANSLATION_API_KEY", api_key)
+        .env("BOOKGRAPH_TRANSLATION_ACTION_TOKEN", translation_action_token)
         .env("BOOKGRAPH_TRANSLATION_PROVIDER", provider)
         .env("BOOKGRAPH_TRANSLATION_BASE_URL", base)
         .env("BOOKGRAPH_TRANSLATION_MODEL", model);
     Ok(command)
+}
+
+fn reader_mcp_command(workspace: &Path, token: &str, port: u16) -> Command {
+    let mut command = bookgraph_command();
+    command.arg("serve-reader-mcp").arg(workspace)
+        .args(["--host", "127.0.0.1", "--port"]).arg(port.to_string())
+        .args(["--path", "/mcp"])
+        .env("BOOKGRAPH_READER_MCP_TOKEN", token);
+    command
+}
+
+fn reader_bridge_command(
+    workspace: &Path, bridge_token: &str, mcp_url: &str, mcp_token: &str, port: u16,
+) -> Command {
+    let mut command = bookgraph_command();
+    command.arg("serve-reader-bridge").arg(workspace)
+        .args(["--host", "127.0.0.1", "--port"]).arg(port.to_string())
+        .env("BOOKGRAPH_READER_BRIDGE_TOKEN", bridge_token)
+        .env("BOOKGRAPH_READER_MCP_URL", mcp_url)
+        .env("BOOKGRAPH_READER_MCP_TOKEN", mcp_token);
+    command
+}
+
+fn reader_mcp_ready(address: std::net::SocketAddr, token: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100)) else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(Duration::from_millis(100))).is_err()
+        || stream.set_write_timeout(Some(Duration::from_millis(100))).is_err()
+    {
+        return false;
+    }
+    let request = format!(
+        "GET /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut response = [0_u8; 64];
+    let Ok(read) = stream.read(&mut response) else {
+        return false;
+    };
+    std::str::from_utf8(&response[..read])
+        .ok()
+        .is_some_and(|line| line.starts_with("HTTP/1.") && line.contains(" 405 "))
+}
+
+fn reader_services_ready(
+    api_address: std::net::SocketAddr,
+    mcp_address: std::net::SocketAddr,
+    mcp_token: &str,
+    bridge_address: std::net::SocketAddr,
+) -> bool {
+    TcpStream::connect_timeout(&api_address, Duration::from_millis(100)).is_ok()
+        && reader_mcp_ready(mcp_address, mcp_token)
+        && TcpStream::connect_timeout(&bridge_address, Duration::from_millis(100)).is_ok()
 }
 
 fn stop_reader(child: &mut Child) {
@@ -635,62 +806,98 @@ fn stop_reader(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn start_reader_server(workspace: &Path, state: &DesktopState, settings: &AppSettings) -> Result<String, String> {
-    let api_key = credential_entry()?.get_password()
-        .map_err(|error| match error {
-            keyring::Error::NoEntry => "Add a translation API key in BookGraph settings before translating.".to_owned(),
-            _ => format!("Unable to read the translation API key from secure storage: {error}"),
-        })?;
+fn reader_capability_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn start_reader_server(
+    workspace: &Path, state: &DesktopState, settings: &AppSettings,
+) -> Result<ReaderApiConfig, String> {
+    let api_key = credential_entry()?.get_password().map_err(|error| match error {
+        keyring::Error::NoEntry => "Add a translation API key in BookGraph settings before translating.".to_owned(),
+        _ => format!("Unable to read the translation API key from secure storage: {error}"),
+    })?;
     if api_key.trim().is_empty() {
         return Err("Add a translation API key in BookGraph settings before translating.".to_owned());
     }
-
-    let mut server = state.reader_server.lock().map_err(|_| "Unable to access reader server state.".to_owned())?;
-    if let Some(mut existing) = server.take() {
-        stop_reader(&mut existing);
-    }
-    // Each desktop instance owns its endpoint instead of reusing an unrelated
-    // server on port 8000 that may have a different workspace or no credential.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|error| format!("Unable to reserve a local reader port: {error}"))?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
-    drop(listener);
-    let base_url = format!("http://{address}");
-    let mut child = reader_command(workspace, settings, &api_key, address.port())?
+    back_to_library_inner(state);
+    let reserve_port = || -> Result<(std::net::SocketAddr, TcpListener), String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|error| format!("Unable to reserve a local reader port: {error}"))?;
+        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        Ok((address, listener))
+    };
+    let (api_address, api_listener) = reserve_port()?;
+    let (mcp_address, mcp_listener) = reserve_port()?;
+    let (bridge_address, bridge_listener) = reserve_port()?;
+    drop(api_listener);
+    drop(mcp_listener);
+    drop(bridge_listener);
+    let api = ReaderApiConfig {
+        base_url: format!("http://{api_address}"),
+        translation_action_token: reader_capability_token(),
+        bridge_url: format!("http://{bridge_address}"),
+        bridge_capability_token: reader_capability_token(),
+    };
+    let mcp_token = reader_capability_token();
+    let mut api_child = reader_command(workspace, settings, &api_key, &api.translation_action_token, api_address.port())?
         .spawn().map_err(|error| format!("Unable to start the local BookGraph reader service: {error}"))?;
+    let mut mcp_child = reader_mcp_command(workspace, &mcp_token, mcp_address.port()).spawn()
+        .map_err(|error| format!("Unable to start the local BookGraph reader MCP service: {error}"))?;
+    let mut bridge_child = reader_bridge_command(
+        workspace, &api.bridge_capability_token, &format!("http://{mcp_address}/mcp"),
+        &mcp_token, bridge_address.port(),
+    ).spawn().map_err(|error| format!("Unable to start the local BookGraph chat service: {error}"))?;
     for _ in 0..300 {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("The local BookGraph reader service exited before it was ready ({status})."));
+        if api_child.try_wait().map_err(|error| error.to_string())?.is_some()
+            || mcp_child.try_wait().map_err(|error| error.to_string())?.is_some()
+            || bridge_child.try_wait().map_err(|error| error.to_string())?.is_some() {
+            stop_reader(&mut api_child);
+            stop_reader(&mut mcp_child);
+            stop_reader(&mut bridge_child);
+            return Err("A local BookGraph reader service exited before it was ready.".to_owned());
         }
-        if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
-            *server = Some(child);
-            *state.reader_base_url.lock().map_err(|_| "Unable to access reader endpoint.".to_owned())? = Some(base_url.clone());
-            return Ok(base_url);
+        if reader_services_ready(api_address, mcp_address, &mcp_token, bridge_address) {
+            *state.reader_server.lock().map_err(|_| "Unable to access reader server state.".to_owned())? = Some(api_child);
+            *state.reader_mcp_server.lock().map_err(|_| "Unable to access reader MCP state.".to_owned())? = Some(mcp_child);
+            *state.reader_bridge_server.lock().map_err(|_| "Unable to access reader bridge state.".to_owned())? = Some(bridge_child);
+            *state.reader_api.lock().map_err(|_| "Unable to access reader endpoint.".to_owned())? = Some(api.clone());
+            return Ok(api);
         }
         thread::sleep(Duration::from_millis(100));
     }
-    stop_reader(&mut child);
-    Err("The local BookGraph reader service did not start in time.".to_owned())
+    stop_reader(&mut api_child);
+    stop_reader(&mut mcp_child);
+    stop_reader(&mut bridge_child);
+    Err("The local BookGraph reader services did not start in time.".to_owned())
 }
-
 #[tauri::command]
 fn open_book(book_id: String, app: AppHandle, state: State<DesktopState>) -> Result<BookTarget, String> {
     let mut target = state.open_books.lock().map_err(|_| "Unable to access library state.".to_owned())?.get(&book_id).cloned().ok_or_else(|| "Book is unavailable. Rescan your library and try again.".to_owned())?;
     let workspace = state.book_workspaces.lock().map_err(|_| "Unable to access library state.".to_owned())?.get(&book_id).cloned().ok_or_else(|| "Book workspace is unavailable. Rescan your library and try again.".to_owned())?;
     let settings = read_settings(&app)?;
-    target.api_base_url = Some(start_reader_server(&workspace, &state, &settings)?);
+    let api = start_reader_server(&workspace, &state, &settings)?;
+    target.api_base_url = Some(api.base_url);
+    target.translation_action_token = Some(api.translation_action_token);
+    target.bridge_url = Some(api.bridge_url);
+    target.bridge_capability_token = Some(api.bridge_capability_token);
     Ok(target)
 }
 
-#[tauri::command]
-fn back_to_library(state: State<DesktopState>) {
-    if let Ok(mut url) = state.reader_base_url.lock() { *url = None; }
-    if let Ok(mut server) = state.reader_server.lock() {
-        if let Some(mut child) = server.take() {
-            stop_reader(&mut child);
+fn back_to_library_inner(state: &DesktopState) {
+    if let Ok(mut api) = state.reader_api.lock() { *api = None; }
+    for service in [&state.reader_server, &state.reader_mcp_server, &state.reader_bridge_server] {
+        if let Ok(mut child) = service.lock() {
+            if let Some(mut process) = child.take() { stop_reader(&mut process); }
         }
     }
 }
+
+#[tauri::command]
+fn back_to_library(state: State<DesktopState>) { back_to_library_inner(&state); }
+
 
 #[cfg(target_os = "linux")]
 fn integrate_appimage() -> Result<(), String> {
@@ -734,7 +941,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(DesktopState::default())
-        .invoke_handler(tauri::generate_handler![get_reader_api_base_url, get_app_settings, save_app_settings, get_credential_status, list_provider_models, save_translation_api_key, delete_translation_api_key, select_profile_image, select_book_pdf, select_library_root, prepare_mineru_book, get_mineru_workspace_info, open_mineru_web, open_local_folder, organize_mineru_results, create_library_folder, scan_library, remove_book, enrich_book_metadata, open_book, back_to_library])
+        .invoke_handler(tauri::generate_handler![open_mineru_token_page, get_mineru_credential_status, save_mineru_token, delete_mineru_token, import_mineru_step, get_reader_api_config, get_app_settings, save_app_settings, get_credential_status, list_provider_models, save_translation_api_key, delete_translation_api_key, select_profile_image, select_book_pdf, select_library_root, prepare_mineru_book, get_mineru_workspace_info, open_mineru_web, open_local_folder, organize_mineru_results, create_library_folder, scan_library, remove_book, enrich_book_metadata, open_book, back_to_library])
         .build(tauri::generate_context!())
         .expect("error while building BookGraph desktop application")
         .run(|app, event| {
@@ -775,20 +982,80 @@ mod tests {
     }
 
     #[test]
-    fn reader_passes_credentials_and_selected_provider_to_its_owned_port() {
+    fn reader_passes_credentials_and_action_capability_to_its_owned_port() {
         let mut settings = AppSettings::default();
         settings.provider = "anthropic-compatible".to_owned();
         settings.provider_base_url = "https://example.invalid/v1".to_owned();
         settings.model = "test-model".to_owned();
-        let command = reader_command(Path::new("/tmp/test-book"), &settings, "test-canary-not-a-real-key", 54321).unwrap();
+        let command = reader_command(
+            Path::new("/tmp/test-book"),
+            &settings,
+            "test-canary-not-a-real-key",
+            "test-action-capability",
+            54321,
+        ).unwrap();
         let env: HashMap<_, _> = command.get_envs().filter_map(|(key, value)| value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))).collect();
         assert_eq!(env.get("BOOKGRAPH_TRANSLATION_API_KEY").map(String::as_str), Some("test-canary-not-a-real-key"));
+        assert_eq!(env.get("BOOKGRAPH_TRANSLATION_ACTION_TOKEN").map(String::as_str), Some("test-action-capability"));
         assert_eq!(env.get("BOOKGRAPH_TRANSLATION_PROVIDER").map(String::as_str), Some("anthropic-compatible"));
         assert_eq!(env.get("BOOKGRAPH_TRANSLATION_BASE_URL").map(String::as_str), Some("https://example.invalid/v1"));
         assert_eq!(env.get("BOOKGRAPH_TRANSLATION_MODEL").map(String::as_str), Some("test-model"));
         let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--port", "54321"]));
-        assert!(!args.iter().any(|arg| arg.contains("canary")));
+        assert!(!args.iter().any(|arg| arg.contains("canary") || arg.contains("capability")));
+    }
+
+    #[test]
+    fn reader_mcp_and_bridge_keep_capabilities_out_of_arguments() {
+        let mcp = reader_mcp_command(Path::new("/tmp/test-book"), "mcp-capability", 54322);
+        let bridge = reader_bridge_command(
+            Path::new("/tmp/test-book"),
+            "bridge-capability",
+            "http://127.0.0.1:54322/mcp",
+            "mcp-capability",
+            54323,
+        );
+        let mcp_env: HashMap<_, _> = mcp
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+            })
+            .collect();
+        let bridge_env: HashMap<_, _> = bridge
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+            })
+            .collect();
+        assert_eq!(mcp_env.get("BOOKGRAPH_READER_MCP_TOKEN").map(String::as_str), Some("mcp-capability"));
+        assert_eq!(bridge_env.get("BOOKGRAPH_READER_BRIDGE_TOKEN").map(String::as_str), Some("bridge-capability"));
+        assert_eq!(bridge_env.get("BOOKGRAPH_READER_MCP_URL").map(String::as_str), Some("http://127.0.0.1:54322/mcp"));
+        assert_eq!(bridge_env.get("BOOKGRAPH_READER_MCP_TOKEN").map(String::as_str), Some("mcp-capability"));
+        for command in [&mcp, &bridge] {
+            assert!(!command.get_args().any(|arg| {
+                let arg = arg.to_string_lossy();
+                arg.contains("capability") || arg.contains("127.0.0.1:54322/mcp")
+            }));
+        }
+    }
+
+    #[test]
+    fn reader_mcp_readiness_requires_an_authenticated_http_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 512];
+            let read = stream.read(&mut request).unwrap();
+            let request = std::str::from_utf8(&request[..read]).unwrap();
+            assert!(request.contains("Authorization: Bearer test-capability\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+
+        assert!(reader_mcp_ready(address, "test-capability"));
+        server.join().unwrap();
     }
 
     #[test]

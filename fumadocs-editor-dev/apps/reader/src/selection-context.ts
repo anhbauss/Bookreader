@@ -29,8 +29,8 @@ export function sourceBlockRanges(source: string, blocks: ReaderSourceBlock[]): 
 }
 
 export function blockIdForPosition(position: Position | undefined, ranges: SourceBlockRange[]): string | null {
-  const start = position?.start.offset;
-  const end = position?.end.offset;
+  const start = position?.start?.offset;
+  const end = position?.end?.offset;
   if (start === undefined || end === undefined) return null;
   return ranges.find((range) => start >= range.start && end <= range.end)?.id ?? null;
 }

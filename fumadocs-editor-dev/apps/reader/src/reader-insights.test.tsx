@@ -17,7 +17,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 function Reader() {
   const [open, setOpen] = useState(false);
   return <>
-    <ReaderHeader title="Book" author="Author" onSearch={() => {}} onSettings={() => {}} onPanel={() => {}} onBookmark={() => {}} bookmarked={false} onLibrary={() => {}} insightsOpen={open} onInsights={() => setOpen(!open)} />
+    <ReaderHeader title="Book" author="Author" onSearch={() => {}} onSettings={() => {}} onPanel={() => {}} onBookmark={() => {}} bookmarked={false} onLibrary={() => {}} insightsOpen={open} onInsights={() => setOpen(!open)} chatOpen={false} onChat={() => {}} />
     <ReaderInsights open={open} onClose={() => setOpen(false)}><p>Progress</p><p>Concepts & annotations</p></ReaderInsights>
   </>;
 }
