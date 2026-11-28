@@ -87,11 +87,13 @@ def create_app(
         return response(lambda: service.list_documents(workspace))
 
     async def section(request: Request) -> Any:
+        include_blocks = request.query_params.get("include_blocks") == "true"
         return response(
             lambda: _section_view(
                 workspace,
                 request.path_params["doc_id"],
                 request.path_params["section_id"],
+                include_blocks=include_blocks,
             )
         )
 
@@ -431,10 +433,14 @@ def create_app(
     )
 
 
-def _section_view(workspace: WorkspacePaths, doc_id: str, section_id: str) -> dict[str, Any]:
+def _section_view(
+    workspace: WorkspacePaths, doc_id: str, section_id: str, *, include_blocks: bool = False
+) -> dict[str, Any]:
     """Return one section while turning each local asset into a browser URL."""
 
-    view = service.get_section(workspace, doc_id, section_id, include_assets=True)
+    view = service.get_section(
+        workspace, doc_id, section_id, include_assets=True, include_blocks=include_blocks
+    )
     payload = view.model_dump()
     if view.id != section_id:
         payload["redirected_from"] = section_id

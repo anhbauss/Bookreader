@@ -23,6 +23,7 @@ const section: ReaderSection = {
     next_id: "signals.reconstruction",
     block_ids: ["b1"],
   },
+  sourceBlocks: [],
   body: "## Sampling\n\nRead-only content.",
 };
 

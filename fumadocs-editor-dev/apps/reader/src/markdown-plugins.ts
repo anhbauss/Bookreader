@@ -4,6 +4,7 @@ import type { Position } from "unist";
 import { visit, SKIP } from "unist-util-visit";
 import { extractEquationTag, normalizeMathSource } from "./math-source";
 import { defaultSchema } from "rehype-sanitize";
+import { blockIdForPosition, type SourceBlockRange } from "./selection-context";
 
 export interface SourceRange { start: number; end: number }
 
@@ -133,6 +134,17 @@ export function rehypeMineru({ source }: { source: string }) {
       }
       node.children = children;
     });
+  };
+}
+
+/** Attach canonical BookGraph block ids to rendered root blocks for selection capture. */
+export function rehypeBlockIds({ ranges }: { ranges: SourceBlockRange[] }) {
+  return (tree: HtmlRoot) => {
+    for (const node of tree.children) {
+      if (node.type !== "element") continue;
+      const blockId = blockIdForPosition(node.position, ranges);
+      if (blockId) node.properties["data-block-id"] = blockId;
+    }
   };
 }
 

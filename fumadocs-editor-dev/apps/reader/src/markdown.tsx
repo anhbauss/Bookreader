@@ -10,7 +10,9 @@ import rehypeSanitize from "rehype-sanitize";
 import type { Element } from "hast";
 import type { Position } from "unist";
 import { extractEquationTag, normalizeMathSource } from "./math-source";
-import { readerHtmlSchema, rehypeMineru, remarkMineru, type SourceRange } from "./markdown-plugins";
+import { readerHtmlSchema, rehypeBlockIds, rehypeMineru, remarkMineru, type SourceRange } from "./markdown-plugins";
+import { selectionFromDom, sourceBlockRanges, type ReaderSelection } from "./selection-context";
+import type { ReaderSourceBlock } from "./types";
 
 type RepairKind = "formula" | "markdown" | "region";
 interface RepairRegion extends SourceRange { text: string; context: string }
@@ -276,9 +278,11 @@ const components: Components = {
 
 interface MarkdownArticleProps {
   source: string;
+  sourceBlocks?: ReaderSourceBlock[];
   className?: string;
   onRepairContent?: ContentRepairHandler["repair"];
   showContentRepairControls?: boolean;
+  onSelectionChange?: (selection: ReaderSelection | null) => void;
 }
 
 // A source change resets local previews and prevents an old request from replacing
@@ -287,9 +291,20 @@ export function MarkdownArticle(props: MarkdownArticleProps) {
   return <Article key={props.source} {...props} />;
 }
 
-function Article({ source, className = "", onRepairContent, showContentRepairControls = false }: MarkdownArticleProps) {
+function Article({ source, sourceBlocks = [], className = "", onRepairContent, showContentRepairControls = false, onSelectionChange }: MarkdownArticleProps) {
   const [workingSource, setWorkingSource] = useState(source);
   const parseState = useMemo(() => ({ ranges: [] as SourceRange[] }), [workingSource]);
+  const article = useRef<HTMLDivElement>(null);
+  const blockRanges = useMemo(() => sourceBlockRanges(workingSource, sourceBlocks), [workingSource, sourceBlocks]);
+  useEffect(() => {
+    if (!onSelectionChange) return;
+    const publish = () => onSelectionChange(selectionFromDom(article.current, window.getSelection()));
+    document.addEventListener("selectionchange", publish);
+    return () => {
+      document.removeEventListener("selectionchange", publish);
+      onSelectionChange(null);
+    };
+  }, [onSelectionChange, workingSource]);
   const handler: ContentRepairHandler | null = onRepairContent ? {
     repair: onRepairContent,
     contextFor: (content) => `--- TARGET ---\n${content}\n--- END TARGET ---\n\n${workingSource.slice(0, 2_000)}`,
@@ -311,10 +326,10 @@ function Article({ source, className = "", onRepairContent, showContentRepairCon
     showRepairControls: showContentRepairControls,
   } : null;
   return <ContentRepairContext.Provider value={handler}>
-    <div className={`markdown ${className}`.trim()}>
+    <div ref={article} className={`markdown ${className}`.trim()}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath, [remarkMineru, { onRanges: (ranges: SourceRange[]) => { parseState.ranges = ranges; } }]]}
-        rehypePlugins={[rehypeRaw, [rehypeMineru, { source: workingSource }], [rehypeSanitize, readerHtmlSchema]]}
+        rehypePlugins={[rehypeRaw, [rehypeMineru, { source: workingSource }], [rehypeSanitize, readerHtmlSchema], [rehypeBlockIds, { ranges: blockRanges }]]}
         components={components}
       >{workingSource}</ReactMarkdown>
     </div>

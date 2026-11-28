@@ -10,10 +10,19 @@ export interface BookgraphMetadata {
   block_ids: string[];
 }
 
+export interface ReaderSourceBlock {
+  id: string;
+  type: string;
+  text: string;
+  level: number | null;
+  code: boolean;
+}
+
 export interface ReaderSection {
   title: string;
   description?: string;
   bookgraph: BookgraphMetadata;
+  sourceBlocks: ReaderSourceBlock[];
   body: string;
 }
 

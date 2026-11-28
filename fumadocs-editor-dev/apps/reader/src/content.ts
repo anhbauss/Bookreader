@@ -14,6 +14,14 @@ interface ApiDocumentList {
   documents: ApiDocument[];
 }
 
+interface ApiSourceBlock {
+  id: string;
+  type: string;
+  text: string;
+  level: number | null;
+  code: boolean;
+}
+
 interface ApiSection {
   redirected_from?: string;
   id: string;
@@ -27,6 +35,7 @@ interface ApiSection {
   prev_id: string | null;
   next_id: string | null;
   block_ids: string[];
+  blocks: ApiSourceBlock[] | null;
 }
 
 const FRONTMATTER = /^---\n(?<frontmatter>[\s\S]*?)\n---\n?(?<body>[\s\S]*)$/;
@@ -44,7 +53,7 @@ export async function loadSection(docId: string, sectionId: string): Promise<Rea
   // generated public MDX which is only refreshed by a separate build step.
   const canonicalId = sectionId.startsWith(`${docId}.`) ? sectionId : `${docId}.${sectionId}`;
   const section = await request<ApiSection>(
-    `/api/documents/${encodeURIComponent(docId)}/sections/${encodeURIComponent(canonicalId)}`,
+    `/api/documents/${encodeURIComponent(docId)}/sections/${encodeURIComponent(canonicalId)}?include_blocks=true`,
   );
   let resolvedSectionId = sectionId;
   if (section.redirected_from === canonicalId && section.doc_id === docId &&
@@ -71,6 +80,7 @@ export async function loadSection(docId: string, sectionId: string): Promise<Rea
       next_id: section.next_id,
       block_ids: section.block_ids,
     },
+    sourceBlocks: sourceBlocks(section.blocks),
     body: section.text,
   }, docId, resolvedSectionId);
 }
@@ -106,6 +116,7 @@ export function parseSection(source: string): ReaderSection {
     title: metadata.title,
     ...(typeof metadata.description === "string" ? { description: metadata.description } : {}),
     bookgraph,
+    sourceBlocks: [],
     body: match.groups.body,
   };
 }
@@ -147,4 +158,11 @@ function isBookgraphMetadata(value: unknown): value is ReaderSection["bookgraph"
     (candidate.prev_id === null || typeof candidate.prev_id === "string") &&
     (candidate.next_id === null || typeof candidate.next_id === "string")
   );
+}
+
+function sourceBlocks(value: unknown): ReaderSection["sourceBlocks"] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((block): block is ApiSourceBlock => typeof block === "object" && block !== null
+    && typeof block.id === "string" && typeof block.type === "string" && typeof block.text === "string"
+    && (typeof block.level === "number" || block.level === null) && typeof block.code === "boolean");
 }

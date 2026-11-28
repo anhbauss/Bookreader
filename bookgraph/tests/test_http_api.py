@@ -7,7 +7,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from bookgraph.http_api import create_app
-from bookgraph.models import Section
+from bookgraph.models import CanonicalBlock, Section
 from bookgraph.sections import write_sections
 from bookgraph.workspace import WorkspacePaths
 
@@ -25,6 +25,7 @@ def _workspace(tmp_path: Path) -> WorkspacePaths:
             heading_path=["Introduction"],
             text="Welcome.",
             next_id="signals.sampling",
+            block_ids=[],
         ),
         Section(
             id="signals.sampling",
@@ -34,12 +35,20 @@ def _workspace(tmp_path: Path) -> WorkspacePaths:
             heading_path=["Introduction", "Sampling"],
             text="Take samples.",
             prev_id="signals.intro",
+            block_ids=["b0"],
         ),
     ]
     write_sections(sections, workspace.sources_sections / "signals")
     (workspace.sources_parsed / "signals").mkdir(parents=True)
     (workspace.sources_parsed / "signals" / "document.json").write_text(
-        json.dumps({"doc_id": "signals", "title": "Signals", "blocks": [], "metadata": {}})
+        json.dumps(
+            {
+                "doc_id": "signals",
+                "title": "Signals",
+                "blocks": [CanonicalBlock(id="b0", type="text", text="Take samples.").model_dump()],
+                "metadata": {},
+            }
+        )
     )
     return workspace
 
@@ -59,6 +68,18 @@ def test_sections_and_outline_are_exposed_as_browser_safe_json(tmp_path: Path) -
     assert payload["assets"] == []
     assert outline.status_code == 200
     assert [node["id"] for node in outline.json()["nodes"]] == ["signals.intro", "signals.sampling"]
+
+
+def test_section_can_include_canonical_source_blocks_for_selection_context(tmp_path: Path) -> None:
+    with TestClient(create_app(_workspace(tmp_path))) as client:
+        response = client.get(
+            "/api/documents/signals/sections/signals.sampling?include_blocks=true"
+        )
+
+    assert response.status_code == 200
+    assert response.json()["blocks"] == [
+        {"id": "b0", "type": "text", "text": "Take samples.", "level": None, "code": False}
+    ]
 
 
 def test_reading_position_survives_restart_and_can_be_moved_or_removed(tmp_path: Path) -> None:

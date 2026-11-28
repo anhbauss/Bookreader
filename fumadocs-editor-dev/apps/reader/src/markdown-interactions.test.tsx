@@ -48,6 +48,35 @@ describe("reader rendering interactions", () => {
     expect(container.querySelectorAll(".math-scroll-button")).toHaveLength(0);
   });
 
+  it("reports a text selection with canonical BookGraph block ids", async () => {
+    const onSelectionChange = vi.fn();
+    await act(async () => root.render(<MarkdownArticle
+      source={"First.\n\nSecond."}
+      sourceBlocks={[
+        { id: "b1", type: "text", text: "First.", level: null, code: false },
+        { id: "b2", type: "text", text: "Second.", level: null, code: false },
+      ]}
+      onSelectionChange={onSelectionChange}
+    />));
+    await settle();
+    const paragraphs = container.querySelectorAll("p");
+    expect(paragraphs).toHaveLength(2);
+    const range = document.createRange();
+    range.setStart(paragraphs[0].firstChild!, 1);
+    range.setEnd(paragraphs[1].firstChild!, 3);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await act(async () => document.dispatchEvent(new Event("selectionchange")));
+
+    const context = onSelectionChange.mock.calls.at(-1)?.[0];
+    expect(context).toEqual(expect.objectContaining({
+      startBlockId: "b1", endBlockId: "b2", startOffset: 1, endOffset: 3,
+    }));
+    expect(context.text).toContain("irst");
+    expect(context.text).toContain("Sec");
+  });
+
   it.each(["Text $x_1+x_2+x_3$ after.", "$$\nx_1+x_2+x_3\n$$"])("scrolls overflowing formulas with arrows: %s", async (source) => {
     let resize!: () => void;
     let width = 200;
