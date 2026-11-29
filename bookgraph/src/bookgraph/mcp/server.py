@@ -511,9 +511,9 @@ def build_server(workspace: WorkspacePaths) -> FastMCP:
                 content,
                 includes_assets,
                 model,
-                source_section_hash,
-                notes,
-                units,
+                source_section_hash=source_section_hash,
+                notes=notes,
+                units=units,
             )
         except ReadingServiceError as exc:
             raise ToolError(str(exc)) from exc

@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Bot, Plus, Send, Square, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { approvePermission, cancelRun, createAgentRequest, streamAgent, type AgentEvent, type ReaderBridgeConfig, type ReaderChatContext } from "./chat-client";
+import { Bot, History, Plus, Send, Square, X } from "lucide-react";
+import { MarkdownArticle } from "./markdown";
+import { approvePermission, cancelRun, createAgentRequest, deleteChatSession, getChatSession, listChatSessions, streamAgent, type AgentEvent, type ReaderBridgeConfig, type ReaderChatContext, type ReaderChatSession } from "./chat-client";
 import { desktopApi } from "./desktop";
 
 export type ReaderChatProps = {
@@ -24,6 +23,15 @@ type Citation = { href: string; label: string };
 type PermissionRequest = { requestId: string; options: PermissionOption[]; toolName: string };
 type PermissionOption = { optionId: string; name: string; kind: string };
 
+
+type ArchivedTurn = {
+  question: string;
+  response: string;
+  tools: ToolUpdate[];
+  error: string | null;
+};
+
+type SessionTurn = { question: string; response: string; error: string | null };
 const unavailableConfig: ReaderBridgeConfig = { bridgeUrl: null, bridgeCapabilityToken: null };
 
 const chatWidthKey = "bookgraph-reader-chat-width";
@@ -32,7 +40,8 @@ const defaultChatWidth = 420;
 const maximumChatWidth = 640;
 
 export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
-  const sectionKey = `${context.docId}:${context.sectionId}`;
+  const { docId } = context;
+  const sectionKey = `${docId}:${context.sectionId}`;
   const [config, setConfig] = useState<ReaderBridgeConfig>(unavailableConfig);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -42,10 +51,16 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
   const [response, setResponse] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [tools, setTools] = useState<ToolUpdate[]>([]);
+  const [history, setHistory] = useState<ArchivedTurn[]>([]);
+  const [sessions, setSessions] = useState<ReaderChatSession[]>([]);
+  const [sessionSearch, setSessionSearch] = useState("");
+  const [sessionHistoryOpen, setSessionHistoryOpen] = useState(false);
+  const [sessionPendingDelete, setSessionPendingDelete] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [permission, setPermission] = useState<PermissionRequest | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const activeRun = useRef<AbortController | null>(null);
-  const [threadId, startNewThread] = usePersistentThread(sectionKey);
+  const [threadId, selectThread, startNewThread] = usePersistentThread(sectionKey);
   const [width, setWidth] = useState(readChatWidth);
 
   useEffect(() => {
@@ -67,8 +82,16 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
     setResponse("");
     setError(null);
     setTools([]);
+    setHistory([]);
     setPermission(null);
     setRunId(null);
+  }, [sectionKey]);
+  useEffect(() => {
+    setSessions([]);
+    setSessionSearch("");
+    setSessionHistoryOpen(false);
+    setSessionPendingDelete(null);
+    setSessionError(null);
   }, [sectionKey]);
 
   useEffect(() => () => activeRun.current?.abort(), []);
@@ -78,6 +101,21 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
   }, [width]);
 
   const available = Boolean(config.bridgeUrl && config.bridgeCapabilityToken);
+
+  useEffect(() => {
+    if (!sessionHistoryOpen || !available) return;
+    let disposed = false;
+    setSessionError(null);
+    void listChatSessions(config, docId, sessionSearch)
+      .then((next) => { if (!disposed) setSessions(next); })
+      .catch((reason: unknown) => { if (!disposed) setSessionError(reason instanceof Error ? reason.message : "Unable to load chat sessions."); });
+    return () => { disposed = true; };
+  }, [available, config, docId, sessionHistoryOpen, sessionSearch]);
+
+  const toggleSessionHistory = () => {
+    if (!available || status === "running") return;
+    setSessionHistoryOpen((current) => !current);
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const question = draft.trim();
@@ -85,6 +123,9 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
     const nextRunId = identifier();
     const controller = new AbortController();
     activeRun.current = controller;
+    setHistory((current) => lastQuestion
+      ? [...current, { question: lastQuestion, response, tools, error }]
+      : current);
     setRunId(nextRunId);
     setStatus("running");
     setResponse("");
@@ -129,6 +170,54 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Unable to submit permission choice."));
   };
 
+  const selectSession = (session: ReaderChatSession) => {
+    if (status === "running") return;
+    setSessionError(null);
+    void getChatSession(config, session.threadId, { docId: context.docId, sectionId: session.sectionId })
+      .then((restored) => {
+        selectThread(restored.threadId);
+        setHistory(restored.turns.map(turnToArchived));
+        setDraft("");
+        setLastQuestion("");
+        setResponse("");
+        setError(null);
+        setTools([]);
+        setPermission(null);
+        setRunId(null);
+        setStatus("idle");
+        setSessionHistoryOpen(false);
+      })
+      .catch((reason: unknown) => setSessionError(reason instanceof Error ? reason.message : "Unable to open chat session."));
+  };
+
+  const requestSessionDeletion = (threadId: string) => {
+    if (status === "running") return;
+    setSessionPendingDelete(threadId);
+  };
+
+  const deleteSession = () => {
+    const session = sessions.find(({ threadId: currentThreadId }) => currentThreadId === sessionPendingDelete);
+    if (!session || status === "running") return;
+    setSessionError(null);
+    void deleteChatSession(config, session.threadId, { docId: context.docId, sectionId: session.sectionId })
+      .then(() => {
+        setSessions((current) => current.filter(({ threadId: currentThreadId }) => currentThreadId !== session.threadId));
+        setSessionPendingDelete(null);
+        if (session.threadId !== threadId) return;
+        startNewThread();
+        setDraft("");
+        setLastQuestion("");
+        setResponse("");
+        setError(null);
+        setTools([]);
+        setHistory([]);
+        setPermission(null);
+        setRunId(null);
+        setStatus("idle");
+      })
+      .catch((reason: unknown) => setSessionError(reason instanceof Error ? reason.message : "Unable to delete chat session."));
+  };
+
   const startNewConversation = () => {
     if (status === "running") return;
     startNewThread();
@@ -137,9 +226,11 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
     setResponse("");
     setError(null);
     setTools([]);
+    setHistory([]);
     setPermission(null);
     setRunId(null);
     setStatus("idle");
+    setSessionHistoryOpen(false);
   };
 
   const resize = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -151,9 +242,11 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
     const stop = () => {
       window.removeEventListener("pointermove", update);
       window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
     };
     window.addEventListener("pointermove", update);
     window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
   };
   const resizeWithKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -166,21 +259,16 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
     <div className="reader-chat-resizer" role="separator" aria-label="Resize agent chat" aria-orientation="vertical" aria-valuemin={minimumChatWidth} aria-valuemax={maximumChatWidth} aria-valuenow={width} tabIndex={0} onPointerDown={resize} onKeyDown={resizeWithKeyboard} />
     <header className="reader-chat-header">
       <div className="reader-chat-identity"><span className="reader-chat-logo"><Bot size={16} /></span><div><strong>OMP</strong><span><i className={status === "running" ? "busy" : ""} />{statusLabel(status, configLoaded, available)}</span></div></div>
-      <div className="reader-chat-header-actions"><button type="button" aria-label="Start new conversation" title="New conversation" disabled={status === "running"} onClick={startNewConversation}><Plus size={18} /></button><button type="button" aria-label="Close agent chat" title="Close" onClick={onClose}><X size={18} /></button></div>
+      <div className="reader-chat-header-actions"><button type="button" aria-label="Open chat history" title="Session history" disabled={!available || status === "running"} aria-expanded={sessionHistoryOpen} onClick={toggleSessionHistory}><History size={18} /></button><button type="button" aria-label="Start new session" title="New session" disabled={status === "running"} onClick={startNewConversation}><Plus size={18} /></button><button type="button" aria-label="Close agent chat" title="Close" onClick={onClose}><X size={18} /></button></div>
     </header>
+    {sessionHistoryOpen && <section className="reader-chat-sessions" aria-label="Chat session history"><div><strong>Sessions in this book</strong><button type="button" onClick={startNewConversation}>New session</button></div><input type="search" value={sessionSearch} onChange={(event) => setSessionSearch(event.target.value)} placeholder="Search sessions" aria-label="Search sessions" />{sessionError && <p role="alert">{sessionError}</p>}{sessions.length ? <ol>{sessions.map((session) => <li key={session.threadId}>{sessionPendingDelete === session.threadId ? <div className="reader-chat-session-confirm" role="alertdialog" aria-label={`Confirm deletion: ${session.title}`}><p>Delete this session permanently?</p><div><button type="button" onClick={deleteSession}>Delete</button><button type="button" onClick={() => setSessionPendingDelete(null)}>Cancel</button></div></div> : <><button className="reader-chat-session-select" type="button" aria-current={session.threadId === threadId ? "page" : undefined} onClick={() => selectSession(session)}><strong>{session.title}</strong><span>{session.sectionTitle}</span><span>{session.turnCount} {session.turnCount === 1 ? "turn" : "turns"}</span></button><button className="reader-chat-session-delete" type="button" aria-label={`Delete session: ${session.title}`} title="Delete session" onClick={() => requestSessionDeletion(session.threadId)}><X size={15} /></button></>}</li>)}</ol> : !sessionError && <p>{sessionSearch.trim() ? "No sessions match your search." : "No saved sessions for this book."}</p>}</section>}
     <div className="reader-chat-modes" role="group" aria-label="Agent mode">
       {([ ["ask", "Ask"], ["notes", "Notes"], ["auto", "Auto"] ] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}
     </div>
     <div className="reader-chat-feed" aria-live="polite">
-      {!lastQuestion && !response && !error && !tools.length && <div className="reader-chat-empty"><h2>Ask about what you’re reading.</h2><p>OMP can use the current section and any selected text as context.</p><div>{["Summarize this section", "Explain the key idea simply", "Make study notes for this section"].map((question) => <button key={question} type="button" onClick={() => { setDraft(question); }}>{question}</button>)}</div></div>}
-      {lastQuestion && <div className="reader-chat-user-turn">{context.selection && <blockquote>{context.selection.text}</blockquote>}<p>{lastQuestion}</p></div>}
-      {(response || tools.length > 0 || permission || error || status === "running") && <section className="reader-chat-agent-turn"><span className="reader-chat-logo"><Bot size={14} /></span><div className="reader-chat-agent-body">
-        {tools.length > 0 && <ol className="reader-chat-tools" aria-label="Tool activity">{tools.map((tool) => <li key={tool.id} data-status={tool.status}><details><summary><span>{tool.name}</span><i>{tool.status === "running" ? "Working" : "Complete"}</i></summary>{(tool.argumentsText || tool.resultText) && <pre>{tool.resultText || tool.argumentsText}</pre>}{tool.citations.length > 0 && <ul>{tool.citations.map((citation) => <li key={citation.href}><a href={citation.href} target="_blank" rel="noreferrer">{citation.label}</a></li>)}</ul>}</details></li>)}</ol>}
-        {response && <div className={`reader-chat-response reader-chat-markdown ${status === "running" ? "streaming" : ""}`}><ReactMarkdown remarkPlugins={[remarkGfm]}>{response}</ReactMarkdown></div>}
-        {status === "running" && !response && !tools.length && <p className="reader-chat-working">OMP is thinking…</p>}
-        {permission && <section className="reader-chat-permission" aria-label={`Permission request for ${permission.toolName}`}><p><strong>OMP needs permission</strong> to use {permission.toolName}.</p><div>{permission.options.map((option) => <button key={option.optionId} type="button" className={option.kind.startsWith("allow") ? "allow" : ""} onClick={() => choosePermission(permission.requestId, option.optionId)}>{option.name}</button>)}</div></section>}
-        {error && <p className="reader-chat-error" role="alert">{error}</p>}
-      </div></section>}
+      {!history.length && !lastQuestion && !response && !error && !tools.length && <div className="reader-chat-empty"><h2>Ask about what you’re reading.</h2><p>OMP can use the current section and any selected text as context.</p><div>{["Summarize this section", "Explain the key idea simply", "Make study notes for this section"].map((question) => <button key={question} type="button" onClick={() => { setDraft(question); }}>{question}</button>)}</div></div>}
+      {history.map((turn, index) => <ReaderChatTurn key={`${index}-${turn.question}`} question={turn.question} response={turn.response} tools={turn.tools} error={turn.error} />)}
+      {lastQuestion && <ReaderChatTurn question={lastQuestion} response={response} tools={tools} error={error} selection={context.selection?.text} working={status === "running"} permission={permission} onPermission={choosePermission} />}
     </div>
     {!available && configLoaded && <p className="reader-chat-unavailable">Agent chat is available only in the BookGraph desktop app.</p>}
     <form className="reader-chat-composer" onSubmit={submit}>
@@ -191,15 +279,36 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
   </aside>;
 }
 
-function usePersistentThread(sectionKey: string): [string, () => void] {
+function ReaderChatTurn({ question, response, tools, error, selection, working = false, permission = null, onPermission }: ArchivedTurn & { selection?: string; working?: boolean; permission?: PermissionRequest | null; onPermission?: (requestId: string, optionId: string) => void }) {
+  return <><div className="reader-chat-user-turn">{selection && <blockquote>{selection}</blockquote>}<p>{question}</p></div>
+    {(response || tools.length > 0 || permission || error || working) && <section className="reader-chat-agent-turn"><span className="reader-chat-logo"><Bot size={14} /></span><div className="reader-chat-agent-body">
+      {tools.length > 0 && <ol className="reader-chat-tools" aria-label="Tool activity">{tools.map((tool) => <li key={tool.id} data-status={tool.status}><details><summary><span>{tool.name}</span><i>{tool.status === "running" ? "Working" : "Complete"}</i></summary>{(tool.argumentsText || tool.resultText) && <pre>{tool.resultText || tool.argumentsText}</pre>}{tool.citations.length > 0 && <ul>{tool.citations.map((citation) => <li key={citation.href}><a href={citation.href} target="_blank" rel="noreferrer">{citation.label}</a></li>)}</ul>}</details></li>)}</ol>}
+      {response && <MarkdownArticle source={normalizeAgentMath(response)} className={`reader-chat-response reader-chat-markdown ${working ? "streaming" : ""}`} />}
+      {working && !response && !tools.length && <p className="reader-chat-working">OMP is thinking…</p>}
+      {permission && onPermission && <section className="reader-chat-permission" aria-label={`Permission request for ${permission.toolName}`}><p><strong>OMP needs permission</strong> to use {permission.toolName}.</p><div>{permission.options.map((option) => <button key={option.optionId} type="button" className={option.kind.startsWith("allow") ? "allow" : ""} onClick={() => onPermission(permission.requestId, option.optionId)}>{option.name}</button>)}</div></section>}
+      {error && <p className="reader-chat-error" role="alert">{error}</p>}
+    </div></section>}</>;
+}
+
+function normalizeAgentMath(source: string): string {
+  return source
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expression: string) => `$$\n${expression.trim()}\n$$`)
+    .replace(/^\[\s*([^\n]*\\(?:[A-Za-z]+|\\)[^\n]*)\s*\]$/gm, (_match, expression: string) => `$$\n${expression.trim()}\n$$`);
+}
+
+function turnToArchived(turn: SessionTurn): ArchivedTurn {
+  return { ...turn, tools: [] };
+}
+
+function usePersistentThread(sectionKey: string): [string, (threadId: string) => void, () => void] {
   const [threadId, setThreadId] = useState(() => readThread(sectionKey));
   useEffect(() => { setThreadId(readThread(sectionKey)); }, [sectionKey]);
-  const startNewThread = () => {
-    const next = identifier();
+  const select = (next: string) => {
     try { localStorage.setItem(`bookgraph-reader-chat-thread:${sectionKey}`, next); } catch { /* The in-memory thread remains usable. */ }
     setThreadId(next);
   };
-  return [threadId, startNewThread];
+  const startNewThread = () => select(identifier());
+  return [threadId, select, startNewThread];
 }
 
 function readThread(sectionKey: string): string {

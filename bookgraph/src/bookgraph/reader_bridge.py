@@ -38,7 +38,7 @@ class AcpClient(Protocol):
 
     async def select_permission(self, request_id: int | str, option_id: str | None) -> None: ...
 
-    async def updates(self) -> AsyncIterator[dict[str, Any]]: ...
+    async def next_update(self) -> dict[str, Any]: ...
 
     async def close(self) -> None: ...
 
@@ -128,9 +128,8 @@ class OmpAcpClient:
             outcome = {"outcome": "selected", "optionId": option_id}
         await self._send({"jsonrpc": "2.0", "id": request_id, "result": {"outcome": outcome}})
 
-    async def updates(self) -> AsyncIterator[dict[str, Any]]:
-        while True:
-            yield await self._updates.get()
+    async def next_update(self) -> dict[str, Any]:
+        return await self._updates.get()
 
     def drain_updates(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -141,15 +140,25 @@ class OmpAcpClient:
                 return items
 
     async def close(self) -> None:
-        if self._reader:
-            self._reader.cancel()
+        reader = self._reader
+        self._reader = None
+        if reader:
+            reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._reader
-        if self._process and self._process.returncode is None:
-            self._process.terminate()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._process.wait(), 2)
+                await reader
+        process = self._process
         self._process = None
+        if process and process.returncode is None:
+            process.terminate()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(process.wait(), 2)
+        error = BridgeError("OMP ACP process closed unexpectedly.")
+        for waiter in self._waiters.values():
+            if not waiter.done():
+                waiter.set_exception(error)
+        self._waiters.clear()
+        self._updates = asyncio.Queue()
+        self.sessions.clear()
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         request_id = self._next_id
@@ -207,6 +216,7 @@ class ReaderBridge:
     active_runs: dict[str, str | None] = field(default_factory=dict)
     cancelled_runs: set[str] = field(default_factory=set)
     permissions: dict[str, dict[str, int | str]] = field(default_factory=dict)
+    prompt_timeout_seconds: float = 480
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @classmethod
@@ -223,26 +233,89 @@ class ReaderBridge:
         )
 
     async def persist_session(
-        self, thread_id: str, doc_id: str, section_id: str, session_id: str
+        self, thread_id: str, doc_id: str, section_id: str, section_title: str, session_id: str
     ) -> None:
         async with self._lock:
-            try:
-                raw = (
-                    json.loads(self.metadata_path.read_text())
-                    if self.metadata_path.exists()
-                    else {}
-                )
-            except (OSError, ValueError):
-                raw = {}
-            records = raw if isinstance(raw, dict) else {}
+            records = self._read_sessions()
+            existing = records.get(thread_id)
+            record = existing if isinstance(existing, dict) else {}
+            now = int(time.time())
             records[thread_id] = {
                 "docId": doc_id,
                 "sectionId": section_id,
+                "sectionTitle": section_title,
                 "acpSessionId": session_id,
-                "updatedAt": int(time.time()),
+                "createdAt": record.get("createdAt") if isinstance(record.get("createdAt"), int) else now,
+                "updatedAt": now,
+                "turns": record.get("turns") if isinstance(record.get("turns"), list) else [],
             }
-            self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
-            self.metadata_path.write_text(json.dumps(records, sort_keys=True))
+            self._write_sessions(records)
+
+    async def persist_turn(
+        self, thread_id: str, question: str, response: str, error: str | None
+    ) -> None:
+        async with self._lock:
+            records = self._read_sessions()
+            record = records.get(thread_id)
+            if not isinstance(record, dict):
+                return
+            turns = record.get("turns") if isinstance(record.get("turns"), list) else []
+            turns.append({"question": question, "response": response, "error": error, "createdAt": int(time.time())})
+            record["turns"] = turns
+            record["updatedAt"] = int(time.time())
+            records[thread_id] = record
+            self._write_sessions(records)
+
+    async def list_sessions(self, doc_id: str, query: str = "") -> list[dict[str, Any]]:
+        needle = query.casefold().strip()
+        async with self._lock:
+            records = self._read_sessions()
+        sessions = [
+            _session_summary(thread_id, record)
+            for thread_id, record in records.items()
+            if isinstance(record, dict)
+            and record.get("docId") == doc_id
+            and _session_matches(record, needle)
+        ]
+        return sorted(sessions, key=lambda session: session["updatedAt"], reverse=True)
+
+    async def get_session(self, thread_id: str, doc_id: str, section_id: str) -> dict[str, Any] | None:
+        async with self._lock:
+            record = self._read_sessions().get(thread_id)
+        if not isinstance(record, dict) or record.get("docId") != doc_id or record.get("sectionId") != section_id:
+            return None
+        session = _session_summary(thread_id, record)
+        turns = record.get("turns") if isinstance(record.get("turns"), list) else []
+        session["turns"] = [
+            {"question": turn["question"], "response": turn["response"], "error": turn["error"]}
+            for turn in turns
+            if isinstance(turn, dict)
+            and isinstance(turn.get("question"), str)
+            and isinstance(turn.get("response"), str)
+            and (isinstance(turn.get("error"), str) or turn.get("error") is None)
+        ]
+        return session
+
+    async def delete_session(self, thread_id: str, doc_id: str, section_id: str) -> bool:
+        async with self._lock:
+            records = self._read_sessions()
+            record = records.get(thread_id)
+            if not isinstance(record, dict) or record.get("docId") != doc_id or record.get("sectionId") != section_id:
+                return False
+            del records[thread_id]
+            self._write_sessions(records)
+        return True
+
+    def _read_sessions(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.metadata_path.read_text()) if self.metadata_path.exists() else {}
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _write_sessions(self, records: dict[str, Any]) -> None:
+        self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        self.metadata_path.write_text(json.dumps(records, sort_keys=True))
 
 
 def _event(event: dict[str, Any]) -> bytes:
@@ -261,6 +334,44 @@ def _text_content(content: Any) -> str:
             and isinstance(item.get("text"), str)
         )
     return ""
+
+def _session_summary(thread_id: str, record: dict[str, Any]) -> dict[str, Any]:
+    turns = record.get("turns") if isinstance(record.get("turns"), list) else []
+    first_turn = next((turn for turn in turns if isinstance(turn, dict) and isinstance(turn.get("question"), str)), None)
+    title = first_turn["question"].strip().replace("\n", " ")[:80] if first_turn else "New conversation"
+    return {
+        "threadId": thread_id,
+        "sectionId": record.get("sectionId") if isinstance(record.get("sectionId"), str) else "",
+        "sectionTitle": _section_title(record),
+        "title": title or "New conversation",
+        "createdAt": record.get("createdAt") if isinstance(record.get("createdAt"), int) else 0,
+        "updatedAt": record.get("updatedAt") if isinstance(record.get("updatedAt"), int) else 0,
+        "turnCount": len(turns),
+    }
+
+
+def _section_title(record: dict[str, Any]) -> str:
+    title = record.get("sectionTitle")
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    section_id = record.get("sectionId")
+    doc_id = record.get("docId")
+    if not isinstance(section_id, str):
+        return "Untitled section"
+    prefix = f"{doc_id}." if isinstance(doc_id, str) else ""
+    return re.sub(r"[._-]+", " ", section_id.removeprefix(prefix)).strip() or "Untitled section"
+
+
+def _session_matches(record: dict[str, Any], needle: str) -> bool:
+    if not needle:
+        return True
+    turns = record.get("turns") if isinstance(record.get("turns"), list) else []
+    return any(
+        isinstance(turn, dict)
+        and isinstance(turn.get("question"), str)
+        and needle in turn["question"].casefold()
+        for turn in turns
+    )
 
 
 def _validate_run(payload: Any) -> tuple[str, str, str, dict[str, Any]]:
@@ -299,6 +410,8 @@ def _validate_run(payload: Any) -> tuple[str, str, str, dict[str, Any]]:
     for key in ("docId", "sectionId"):
         if not isinstance(reader_context.get(key), str) or not _ID.fullmatch(reader_context[key]):
             raise BridgeError(f"Reader context {key} must be a safe identifier.")
+    if not isinstance(reader_context.get("title"), str) or not reader_context["title"].strip():
+        raise BridgeError("Reader context title must be non-empty text.")
     if (
         reader_context.get("selection") is not None
         and not isinstance(reader_context["selection"], dict)
@@ -337,13 +450,14 @@ def create_app(bridge: ReaderBridge) -> Any:
                 }
             )
             open_messages: set[str] = set()
+            answer_parts: list[str] = []
+            session_saved = False
             prompt_task: asyncio.Task[dict[str, Any]] | None = None
             try:
                 bridge.active_runs[run_id] = None
                 session_id = await bridge.acp.ensure_session(thread_id)
-                await bridge.persist_session(
-                    thread_id, context["docId"], context["sectionId"], session_id
-                )
+                await bridge.persist_session(thread_id, context["docId"], context["sectionId"], context["title"], session_id)
+                session_saved = True
                 bridge.active_runs[run_id] = session_id
                 if run_id in bridge.cancelled_runs:
                     await bridge.acp.cancel(session_id)
@@ -411,11 +525,14 @@ def create_app(bridge: ReaderBridge) -> Any:
                                     "role": "assistant",
                                 }
                             )
+                        delta = update["content"].get("text", "")
+                        if isinstance(delta, str):
+                            answer_parts.append(delta)
                         yield _event(
                             {
                                 "type": "TEXT_MESSAGE_CONTENT",
                                 "messageId": message_id,
-                                "delta": update["content"].get("text", ""),
+                                "delta": delta,
                             }
                         )
                     elif kind == "tool_call":
@@ -466,28 +583,55 @@ def create_app(bridge: ReaderBridge) -> Any:
                             }
                         )
 
-                updates = bridge.acp.updates().__aiter__()
+                next_update_task = asyncio.create_task(bridge.acp.next_update())
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + bridge.prompt_timeout_seconds
                 while True:
-                    event_task = asyncio.create_task(updates.__anext__())
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        prompt_task.cancel()
+                        next_update_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await prompt_task
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await next_update_task
+                        with contextlib.suppress(Exception):
+                            await bridge.acp.cancel(session_id)
+                        with contextlib.suppress(Exception):
+                            await bridge.acp.close()
+                        raise BridgeError(
+                            f"OMP did not finish the reader chat within "
+                            f"{bridge.prompt_timeout_seconds:g} seconds."
+                        )
+                    event_task = next_update_task
                     done, _ = await asyncio.wait(
-                        {prompt_task, event_task}, return_when=asyncio.FIRST_COMPLETED
+                        {prompt_task, event_task},
+                        timeout=remaining,
+                        return_when=asyncio.FIRST_COMPLETED,
                     )
+                    if not done:
+                        continue
                     if event_task in done:
                         async for event in translate_update(event_task.result()):
                             yield event
-                    else:
-                        event_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await event_task
                     if prompt_task in done:
+                        if event_task not in done:
+                            event_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await event_task
                         for item in bridge.acp.drain_updates():
                             async for event in translate_update(item):
                                 yield event
                         break
+                    next_update_task = asyncio.create_task(bridge.acp.next_update())
                 result = await prompt_task
+                outcome = "cancelled" if result.get("stopReason") == "cancelled" else "success"
+                if outcome == "success" and not answer_parts:
+                    raise BridgeError("OMP completed the reader chat without a response.")
+                if outcome == "success":
+                    await bridge.persist_turn(thread_id, question, "".join(answer_parts), None)
                 for message_id in open_messages:
                     yield _event({"type": "TEXT_MESSAGE_END", "messageId": message_id})
-                outcome = "cancelled" if result.get("stopReason") == "cancelled" else "success"
                 yield _event(
                     {
                         "type": "RUN_FINISHED",
@@ -497,6 +641,8 @@ def create_app(bridge: ReaderBridge) -> Any:
                     }
                 )
             except Exception as exc:
+                if session_saved:
+                    await bridge.persist_turn(thread_id, question, "".join(answer_parts), str(exc))
                 for message_id in open_messages:
                     yield _event({"type": "TEXT_MESSAGE_END", "messageId": message_id})
                 yield _event({"type": "RUN_ERROR", "message": str(exc), "code": "agent_error"})
@@ -506,6 +652,46 @@ def create_app(bridge: ReaderBridge) -> Any:
                 bridge.permissions.pop(run_id, None)
 
         return StreamingResponse(stream(), media_type="text/event-stream")
+
+    async def session_list(request: Request) -> Any:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            doc_id = request.query_params["docId"]
+            query = request.query_params.get("query", "")
+            if not _ID.fullmatch(doc_id):
+                raise BridgeError("Session scope must use a safe identifier.")
+            if len(query) > 200:
+                raise BridgeError("Session search query is too long.")
+        except (BridgeError, KeyError):
+            return JSONResponse({"error": "validation_error", "message": "docId is required."}, status_code=400)
+        return JSONResponse({"sessions": await bridge.list_sessions(doc_id, query)})
+
+    async def session_detail(request: Request) -> Any:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            thread_id = request.path_params["thread_id"]
+            doc_id, section_id = request.query_params["docId"], request.query_params["sectionId"]
+            if not _ID.fullmatch(thread_id) or not _ID.fullmatch(doc_id) or not _ID.fullmatch(section_id):
+                raise BridgeError("Session scope must use safe identifiers.")
+        except (BridgeError, KeyError):
+            return JSONResponse({"error": "validation_error", "message": "Session identifiers are required."}, status_code=400)
+        session = await bridge.get_session(thread_id, doc_id, section_id)
+        return JSONResponse(session) if session else JSONResponse({"error": "not_found"}, status_code=404)
+
+    async def session_delete(request: Request) -> Any:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            thread_id = request.path_params["thread_id"]
+            doc_id, section_id = request.query_params["docId"], request.query_params["sectionId"]
+            if not _ID.fullmatch(thread_id) or not _ID.fullmatch(doc_id) or not _ID.fullmatch(section_id):
+                raise BridgeError("Session scope must use safe identifiers.")
+        except (BridgeError, KeyError):
+            return JSONResponse({"error": "validation_error", "message": "Session identifiers are required."}, status_code=400)
+        deleted = await bridge.delete_session(thread_id, doc_id, section_id)
+        return JSONResponse({"ok": True}) if deleted else JSONResponse({"error": "not_found"}, status_code=404)
 
     async def cancel(request: Request) -> Any:
         if not authorized(request):
@@ -549,6 +735,9 @@ def create_app(bridge: ReaderBridge) -> Any:
     app = Starlette(
         routes=[
             Route("/agent", run_agent, methods=["POST"]),
+            Route("/sessions", session_list, methods=["GET"]),
+            Route("/sessions/{thread_id}", session_detail, methods=["GET"]),
+            Route("/sessions/{thread_id}", session_delete, methods=["DELETE"]),
             Route("/runs/{run_id}/cancel", cancel, methods=["POST"]),
             Route("/runs/{run_id}/permissions/{request_id}", permission, methods=["POST"]),
         ],
@@ -566,7 +755,7 @@ def create_app(bridge: ReaderBridge) -> Any:
             "http://tauri.localhost",
             "https://tauri.localhost",
         ],
-        allow_methods=["POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
     return app

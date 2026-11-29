@@ -113,6 +113,15 @@ describe("reader rendering interactions", () => {
     expect(container.querySelectorAll(".math-scroll-button")).toHaveLength(0);
   });
 
+  it("uses MathJax for Unicode text in a formula", async () => {
+    fallback.mockReturnValue('<mjx-container><svg aria-label="Vietnamese formula"></svg></mjx-container>');
+    await act(async () => root.render(<MarkdownArticle source={String.raw`$\text{ngược lại}$`} />));
+    await settle();
+    expect(fallback).toHaveBeenCalledWith(String.raw`\text{ngược lại}`, false);
+    expect(container.querySelector(".katex")).toBeNull();
+    expect(container.querySelector('svg[aria-label="Vietnamese formula"]')).not.toBeNull();
+  });
+
   it("shows MathJax output before offering AI repair", async () => {
     fallback.mockReturnValue('<mjx-container><svg aria-label="derivative"></svg></mjx-container>');
     await act(async () => root.render(<MarkdownArticle source={String.raw`$\dv{f}{x}$`} onRepairContent={vi.fn()} />));

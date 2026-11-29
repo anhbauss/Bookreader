@@ -49,6 +49,17 @@ describe("MarkdownArticle math rendering", () => {
     expect(html).not.toContain("<p>");
   });
 
+  it("typesets math containing an escaped Agent newline", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownArticle source={String.raw`$$
+\mathcal N\left(\nx_i \,\middle|\, x_i\right)
+$$`} />,
+    );
+
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("math-pending");
+  });
+
   it("renders fenced source code as a code block", () => {
     const html = renderToStaticMarkup(
       <MarkdownArticle source={"```python\nx = np.arange(3)\n```"} />,
@@ -107,6 +118,17 @@ describe("MarkdownArticle math rendering", () => {
 
     expect(html).toContain('class="math-display math-repair-target"');
     expect(html).toContain('class="katex-display"');
+  });
+
+  it("typesets bare OCR TeX without a tag or braced script", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownArticle source={String.raw`\operatorname{rank}(A) = n`} />,
+    );
+
+    expect(html).toContain('class="math-display math-repair-target"');
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("<p>");
+    expect(html).not.toContain("math-error");
   });
 
   it("renders tagged display math instead of exposing its TeX source", () => {
