@@ -10,7 +10,9 @@ import rehypeSanitize from "rehype-sanitize";
 import type { Element } from "hast";
 import type { Position } from "unist";
 import { extractEquationTag, normalizeMathSource } from "./math-source";
-import { readerHtmlSchema, rehypeMineru, remarkMineru, type SourceRange } from "./markdown-plugins";
+import { readerHtmlSchema, rehypeBlockIds, rehypeMineru, remarkMineru, type SourceRange } from "./markdown-plugins";
+import { selectionFromDom, sourceBlockRanges, type ReaderSelection } from "./selection-context";
+import type { ReaderSourceBlock } from "./types";
 
 type RepairKind = "formula" | "markdown" | "region";
 interface RepairRegion extends SourceRange { text: string; context: string }
@@ -24,6 +26,9 @@ interface ContentRepairHandler {
 const ContentRepairContext = createContext<ContentRepairHandler | null>(null);
 
 function renderKatex(expression: string, displayMode: boolean): { markup: string | null } {
+  // KaTeX's bundled fonts have no metrics for Vietnamese text. MathJax handles
+  // Unicode text without flooding the console or rendering fallback glyphs.
+  if (/[^\x00-\x7F]/.test(expression)) return { markup: null };
   const options = { displayMode, throwOnError: true, strict: "ignore" as const, trust: false };
   try { return { markup: katex.renderToString(expression, options) }; }
   catch {
@@ -178,11 +183,11 @@ function DisplayMath({
         : element.scrollWidth;
       const hostWidth = element.parentElement?.clientWidth || element.clientWidth;
       const overflow = inline ? naturalWidth - hostWidth > 1 : maxScroll > 1;
-      setScrollState({
-        overflow,
-        atStart: element.scrollLeft <= 1,
-        atEnd: element.scrollLeft >= maxScroll - 1,
-      });
+      const atStart = element.scrollLeft <= 1;
+      const atEnd = element.scrollLeft >= maxScroll - 1;
+      setScrollState((current) => current.overflow === overflow && current.atStart === atStart && current.atEnd === atEnd
+        ? current
+        : { overflow, atStart, atEnd });
     };
     updateScrollState();
     element.addEventListener("scroll", updateScrollState, { passive: true });
@@ -219,9 +224,12 @@ function DisplayMath({
 export function resolveBookGraphImageLinks(source: string, docId: string): string {
   const safeDocId = encodeURIComponent(docId);
   return source.replace(
-    /(!\[[^\]]*\]\()\.?(?:\/)?images\/([^)]*?)(?=\))/g,
-    (_match, prefix: string, basename: string) =>
-      `${prefix}${apiUrl(`/api/assets/${safeDocId}/${encodeURIComponent(basename.trim())}`)}`,
+    /(!\[[^\]]*\]\()\.?\/?images\/([^)]*?)(?=\))/g,
+    (match, prefix: string, assetPath: string) => {
+      const parts = assetPath.trim().split("/");
+      if (!parts.every((part) => part && part !== "." && part !== ".." && !part.includes("\\"))) return match;
+      return `${prefix}${apiUrl(`/api/assets/${safeDocId}/${parts.map(encodeURIComponent).join("/")}`)}`;
+    },
   );
 }
 
@@ -276,9 +284,11 @@ const components: Components = {
 
 interface MarkdownArticleProps {
   source: string;
+  sourceBlocks?: ReaderSourceBlock[];
   className?: string;
   onRepairContent?: ContentRepairHandler["repair"];
   showContentRepairControls?: boolean;
+  onSelectionChange?: (selection: ReaderSelection | null) => void;
 }
 
 // A source change resets local previews and prevents an old request from replacing
@@ -287,14 +297,25 @@ export function MarkdownArticle(props: MarkdownArticleProps) {
   return <Article key={props.source} {...props} />;
 }
 
-function Article({ source, className = "", onRepairContent, showContentRepairControls = false }: MarkdownArticleProps) {
+function Article({ source, sourceBlocks = [], className = "", onRepairContent, showContentRepairControls = false, onSelectionChange }: MarkdownArticleProps) {
   const [workingSource, setWorkingSource] = useState(source);
   const parseState = useMemo(() => ({ ranges: [] as SourceRange[] }), [workingSource]);
+  const article = useRef<HTMLDivElement>(null);
+  const blockRanges = useMemo(() => sourceBlockRanges(workingSource, sourceBlocks), [workingSource, sourceBlocks]);
+  useEffect(() => {
+    if (!onSelectionChange) return;
+    const publish = () => onSelectionChange(selectionFromDom(article.current, window.getSelection()));
+    document.addEventListener("selectionchange", publish);
+    return () => {
+      document.removeEventListener("selectionchange", publish);
+      onSelectionChange(null);
+    };
+  }, [onSelectionChange, workingSource]);
   const handler: ContentRepairHandler | null = onRepairContent ? {
     repair: onRepairContent,
     contextFor: (content) => `--- TARGET ---\n${content}\n--- END TARGET ---\n\n${workingSource.slice(0, 2_000)}`,
     regionFor: (position, expanded) => {
-      let start = position?.start.offset, end = position?.end.offset;
+      let start = position?.start?.offset, end = position?.end?.offset;
       if (start === undefined || end === undefined) return null;
       if (expanded) {
         const index = parseState.ranges.findIndex((range) => range.start <= start! && range.end >= end!);
@@ -311,10 +332,10 @@ function Article({ source, className = "", onRepairContent, showContentRepairCon
     showRepairControls: showContentRepairControls,
   } : null;
   return <ContentRepairContext.Provider value={handler}>
-    <div className={`markdown ${className}`.trim()}>
+    <div ref={article} className={`markdown ${className}`.trim()}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath, [remarkMineru, { onRanges: (ranges: SourceRange[]) => { parseState.ranges = ranges; } }]]}
-        rehypePlugins={[rehypeRaw, [rehypeMineru, { source: workingSource }], [rehypeSanitize, readerHtmlSchema]]}
+        rehypePlugins={[rehypeRaw, [rehypeMineru, { source: workingSource }], [rehypeSanitize, readerHtmlSchema], [rehypeBlockIds, { ranges: blockRanges }]]}
         components={components}
       >{workingSource}</ReactMarkdown>
     </div>

@@ -1,6 +1,6 @@
 [package]
 name = "bookgraph-desktop"
-version = "0.1.7"
+version = "0.2.0"
 description = "Local-first BookGraph reader"
 authors = ["BookGraph"]
 edition = "2021"
@@ -17,6 +17,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 open = "5"
 trash = "5"
+rand = "0.8"
 keyring = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]

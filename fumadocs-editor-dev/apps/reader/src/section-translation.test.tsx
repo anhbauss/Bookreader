@@ -54,6 +54,14 @@ it("ignores a section's initial response after navigating elsewhere", async () =
   expect(state.translationState.translation?.section_id).toBe("book.b");
 });
 
+it("does not poll translation coverage once it reaches a terminal state", async () => {
+  vi.mocked(getTranslationCoverage).mockResolvedValue(coverage({ status: "ready", pending_sections: 0 }));
+  await open();
+  expect(getSectionTranslation).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(getTranslationCoverage).toHaveBeenCalledTimes(1);
+  expect(getSectionTranslation).toHaveBeenCalledTimes(1);
+});
 it("does not let a late translation request replace the next section or restart its old polling", async () => {
   const request = deferred<TranslationCoverage>();
   vi.mocked(retrySectionTranslation).mockReturnValue(request.promise);

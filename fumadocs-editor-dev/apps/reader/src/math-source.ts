@@ -13,17 +13,27 @@ export function extractEquationTag(text: string): { expression: string; equation
 export function normalizeMathSource(text: string): string {
   return normalizeBrokenDelimiters(
     normalizeUnicodeMath(
-      text
-      // Some staged Markdown preserves an escaped TeX command (for example `\\\\frac`).
-      // Collapse that extra escape only for known commands, never for general `\\\\` line breaks.
-      .replace(/\\\\(?=(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|Omega|theta|pi|alpha|beta|gamma|delta|ldots|dots|cdot|times|pm|leq|geq|neq|to|rightarrow|leftarrow)\b)/g, "\\")
-      .replace(/\\\{([^{}\n]*)\\\}/g, "{$1}")
-      .replace(/\\left\s*\{/g, "\\left\\{")
-      .replace(/\\right\s*\}/g, "\\right\\}")
-      .replace(/\\+tag\s*(?:\\+\{[^{}\n]*\\+\}|\{[^{}\n]*\}|\([^()\n]*\))/g, "")
-      .replace(/\\\s+/g, " "),
+      normalizeStagedBraces(text
+        // Some staged Markdown preserves an escaped TeX command (for example `\\\\frac`).
+        // Collapse that extra escape only for known commands, never for general `\\\\` line breaks.
+        .replace(/\\\\(?=(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|Omega|theta|pi|alpha|beta|gamma|delta|ldots|dots|cdot|times|pm|leq|geq|neq|to|rightarrow|leftarrow)\b)/g, "\\")
+        // Agent output can preserve a JSON newline escape inside math (`\\nx_i`).
+        // Remove only the escaped newline before a single variable-like token; known
+        // TeX commands beginning with `n` (such as `\\neq` and `\\nabla`) remain intact.
+        .replace(/\\n(?=[A-Za-z](?:_|\s|[=+\-*,\/)]))/g, "")
+        .replace(/\\left\s*\{/g, "\\left\\{")
+        .replace(/\\right\s*\}/g, "\\right\\}")
+        .replace(/\\+tag\s*(?:\\+\{[^{}\n]*\\+\}|\{[^{}\n]*\}|\([^()\n]*\))/g, "")
+        .replace(/\\\s+/g, " "),
+      ),
     ),
   );
+}
+
+function normalizeStagedBraces(text: string): string {
+  const oneArgument = /\\(mathcal|mathrm|mathbf|mathbb|mathit|boldsymbol|pmb|text)\s*\\\{([^{}\n]*)\\\}/g;
+  const fraction = /\\(frac|dfrac|tfrac)\s*\\\{([^{}\n]*)\\\}\s*\\\{([^{}\n]*)\\\}/g;
+  return text.replace(oneArgument, "\\$1 {$2}").replace(fraction, "\\$1 {$2}{$3}");
 }
 
 /** Unicode math symbols that OCR emits but KaTeX does not reliably render. */

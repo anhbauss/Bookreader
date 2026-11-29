@@ -1,4 +1,4 @@
-import { Bookmark, List, PanelRight, Search, Settings2, X } from "lucide-react";
+import { Bookmark, Bot, List, PanelRight, Search, Settings2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ReadingMode } from "./translation";
 import "./reader-experience.css";
@@ -7,8 +7,8 @@ type ReaderTheme = "light" | "dark" | "paper";
 type ReaderFont = "serif" | "sans";
 type ReaderSize = "s" | "m" | "l" | "xl";
 
-type HeaderProps = { title: string; author: string; onSearch: () => void; onSettings: () => void; onPanel: () => void; onBookmark: () => void; bookmarked: boolean; bookmarkDisabled?: boolean; onLibrary: () => void; insightsOpen: boolean; onInsights: () => void };
-export function ReaderHeader({ title, author, onSearch, onSettings, onPanel, onBookmark, bookmarked, bookmarkDisabled, onLibrary, insightsOpen, onInsights }: HeaderProps) {
+type HeaderProps = { title: string; author: string; onSearch: () => void; onSettings: () => void; onPanel: () => void; onBookmark: () => void; bookmarked: boolean; bookmarkDisabled?: boolean; onLibrary: () => void; insightsOpen: boolean; onInsights: () => void; chatOpen: boolean; onChat: () => void };
+export function ReaderHeader({ title, author, onSearch, onSettings, onPanel, onBookmark, bookmarked, bookmarkDisabled, onLibrary, insightsOpen, onInsights, chatOpen, onChat }: HeaderProps) {
   return <header className="book-reader-header">
     <button type="button" className="reader-library-link" onClick={onLibrary}><img src="/bookgraph-icon.svg" width={24} height={24} alt="" aria-hidden="true" /> Library</button>
     <div className="reader-book-context"><span>{title}</span>{author && <small>{author}</small>}</div>
@@ -17,7 +17,7 @@ export function ReaderHeader({ title, author, onSearch, onSettings, onPanel, onB
       <button type="button" aria-label={bookmarked ? "Remove saved reading position" : "Save reading position"} title={bookmarked ? "Remove saved reading position" : "Save reading position"} aria-pressed={bookmarked} disabled={bookmarkDisabled} onClick={onBookmark}><Bookmark size={18} fill={bookmarked ? "currentColor" : "none"} /></button>
       <button type="button" aria-label="Open reading panels" onClick={onPanel}><List size={18} /></button>
       <button type="button" aria-label="Open visual settings" onClick={onSettings}><Settings2 size={18} /></button>
-      <button type="button" aria-label="Toggle progress and memory" title="Progress & memory" aria-expanded={insightsOpen} aria-controls="reader-insights" onClick={onInsights}><PanelRight size={18} /></button>
+      <button type="button" aria-label="Toggle agent chat" title="Agent chat" aria-pressed={chatOpen} onClick={onChat}><Bot size={18} /></button><button type="button" aria-label="Toggle progress and memory" title="Progress & memory" aria-expanded={insightsOpen} aria-controls="reader-insights" onClick={onInsights}><PanelRight size={18} /></button>
     </div>
   </header>;
 }

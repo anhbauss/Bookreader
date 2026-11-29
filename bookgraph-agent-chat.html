@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BookGraph – Trò chuyện với agent</title>
+<style>
+:root{
+  --bg:#f5f4f0; --surface:#fdfcf9; --ink:#1f2a24; --muted:#6c7670; --line:#e4e2da;
+  --green:#1e4d3b; --on-green:#ffffff; --lav:#e9e6f2; --lav-ink:#4b3f7c;
+  --rust:#a4493a; --ok:#2f7a55; --warn:#a8741a; --soft:#f0eee8;
+  --serif:"Iowan Old Style","Charter","Source Serif 4",Georgia,serif;
+  --sans:"Atkinson Hyperlegible","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#151917; --surface:#1c2220; --ink:#e8ebe7; --muted:#98a39c; --line:#2c3531;
+    --green:#58a583; --on-green:#0e1a14; --lav:#2a2740; --lav-ink:#c6bdf2;
+    --rust:#e18b7a; --ok:#6cc39a; --warn:#e2b25a; --soft:#232a27;}
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+button,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:minmax(0,1fr) 440px;height:100%}
+
+/* ---- khung đọc sách (chỉ để minh hoạ ngữ cảnh) ---- */
+.reader{padding:36px 48px;overflow:hidden;border-right:1px solid var(--line)}
+.reader h1{font:600 26px/1.2 var(--serif);margin:0 0 20px}
+.reader p{font:17px/1.8 var(--serif);max-width:62ch;margin:0 0 16px;color:color-mix(in srgb,var(--ink) 88%,transparent)}
+.reader mark{background:var(--lav);color:inherit;border-radius:3px;padding:1px 0}
+
+/* ---- cửa sổ chat ---- */
+.chat{display:flex;flex-direction:column;min-height:0;background:var(--surface)}
+.head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.logo{width:30px;height:30px;border-radius:8px;background:var(--green);color:var(--on-green);display:grid;place-items:center;font:600 15px var(--serif)}
+.who{flex:1;min-width:0}
+.who select{appearance:none;border:0;background:transparent;font:600 15px var(--sans);padding:0 16px 0 0;max-width:100%;
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%236c7670' stroke-width='1.5'/%3E%3C/svg%3E") right center no-repeat}
+.status{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.dot.busy{background:var(--warn);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.icon{width:32px;height:32px;border:0;background:transparent;border-radius:8px;display:grid;place-items:center;color:var(--muted)}
+.icon:hover{background:var(--soft);color:var(--ink)}
+
+.modes{display:flex;gap:4px;padding:8px 14px;border-bottom:1px solid var(--line)}
+.modes button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 12px;font-size:13px;color:var(--muted)}
+.modes button[aria-pressed=true]{background:var(--lav);border-color:transparent;color:var(--lav-ink);font-weight:600}
+
+.feed{flex:1;overflow-y:auto;padding:18px 16px 8px;display:flex;flex-direction:column;gap:18px;scroll-behavior:smooth}
+.empty{margin:auto 0;padding:0 6px}
+.empty h2{font:600 24px/1.25 var(--serif);margin:0 0 6px}
+.empty p{margin:0 0 16px;color:var(--muted)}
+.sugg{display:flex;flex-direction:column;gap:8px}
+.sugg button{text-align:left;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 12px}
+.sugg button:hover{border-color:var(--green)}
+
+.turn.user{align-self:flex-end;max-width:86%}
+.bubble{background:var(--green);color:var(--on-green);padding:9px 13px;border-radius:16px 16px 4px 16px;white-space:pre-wrap}
+.quote{font:13.5px/1.5 var(--serif);border-left:3px solid var(--lav-ink);padding:2px 0 2px 9px;margin:0 0 6px;color:var(--muted);align-self:flex-end}
+.turn.agent{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px}
+.turn.agent .logo{width:26px;height:26px;border-radius:7px;font-size:13px}
+.body{display:flex;flex-direction:column;gap:10px;min-width:0}
+.msg p{margin:0 0 .7em}.msg p:last-child{margin:0}
+.msg ul{margin:0 0 .7em;padding-left:1.2em}
+.msg code{font:13px var(--mono);background:var(--soft);padding:1px 5px;border-radius:5px}
+.caret::after{content:"";display:inline-block;width:7px;height:15px;margin-left:2px;vertical-align:-2px;background:var(--green);animation:pulse 1s infinite}
+
+details.thought{color:var(--muted);font-size:13.5px}
+details.thought summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px}
+details.thought summary::-webkit-details-marker{display:none}
+details.thought summary::before{content:"›";transition:transform .15s}
+details.thought[open] summary::before{transform:rotate(90deg)}
+details.thought div{margin-top:4px;padding-left:12px;border-left:2px solid var(--line);font-style:italic}
+
+.plan{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.plan b{font-size:13.5px}
+.plan ol{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:14px}
+.plan li{display:flex;gap:8px;align-items:baseline}
+.plan li i{font-style:normal;width:14px;text-align:center;color:var(--muted)}
+.plan li.completed{color:var(--muted);text-decoration:line-through}
+.plan li.completed i{color:var(--ok)}
+.plan li.in_progress i{color:var(--warn)}
+
+.tool{border:1px solid var(--line);border-radius:12px;background:var(--bg);overflow:hidden}
+.tool>button{width:100%;display:flex;align-items:center;gap:9px;padding:8px 11px;border:0;background:transparent;text-align:left}
+.tool .k{width:22px;height:22px;border-radius:6px;background:var(--soft);display:grid;place-items:center;font:12px var(--mono);color:var(--muted);flex:none}
+.tool .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.tag{font-size:12px;padding:1px 8px;border-radius:999px;background:var(--soft);color:var(--muted);flex:none}
+.tool[data-s=in_progress] .tag{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.tool[data-s=completed] .tag{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.tool[data-s=failed] .tag{background:color-mix(in srgb,var(--rust) 16%,transparent);color:var(--rust)}
+.tool pre{display:none;margin:0;padding:9px 11px;border-top:1px solid var(--line);font:12.5px/1.5 var(--mono);white-space:pre-wrap;color:var(--muted)}
+.tool.open pre{display:block}
+
+.perm{border:1.5px solid var(--green);border-radius:12px;padding:11px 12px;background:var(--surface)}
+.perm p{margin:0 0 9px;font-size:14.5px}
+.perm .row{display:flex;flex-wrap:wrap;gap:6px}
+.perm button{border:1px solid var(--line);background:var(--bg);border-radius:9px;padding:5px 12px;font-size:14px}
+.perm button.allow{background:var(--green);border-color:var(--green);color:var(--on-green)}
+.perm.done{border-color:var(--line);opacity:.75}
+.perm.done .row{display:none}
+
+/* ---- ô soạn tin ---- */
+.composer{padding:10px 14px 14px}
+.box{border:1px solid var(--line);border-radius:16px;background:var(--bg);padding:8px 10px}
+.box:focus-within{border-color:var(--green)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;background:var(--lav);color:var(--lav-ink);border-radius:999px;padding:2px 4px 2px 10px;font-size:13px}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip button{border:0;background:transparent;width:20px;height:20px;border-radius:50%;color:inherit;line-height:1}
+.chip button:hover{background:rgba(0,0,0,.1)}
+textarea{width:100%;border:0;outline:0;background:transparent;resize:none;max-height:160px;padding:4px 2px}
+.bar{display:flex;align-items:center;gap:6px;margin-top:2px}
+.bar .hint{flex:1;font-size:12.5px;color:var(--muted)}
+.send{width:34px;height:34px;border-radius:50%;border:0;background:var(--green);color:var(--on-green);display:grid;place-items:center}
+.send:disabled{opacity:.35;cursor:default}
+
+@media (max-width:860px){.app{grid-template-columns:1fr}.reader{display:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <main class="reader" aria-label="Nội dung sách (minh hoạ)">
+    <h1>11.1. Graphical Models</h1>
+    <p>Probability theory can be expressed in terms of two simple equations known as the sum rule and the product rule. All of the probabilistic manipulations discussed in this book, no matter how complex, amount to repeated application of these two equations.</p>
+    <p><mark>Although such graphical models have nodes and edges much like neural network diagrams, their interpretation is specifically probabilistic and carries a richer semantics.</mark> To help avoid confusion, in this book we denote neural network diagrams in blue and probabilistic graphical models in red.</p>
+  </main>
+
+  <section class="chat" aria-label="Trò chuyện với agent">
+    <header class="head">
+      <div class="logo" aria-hidden="true">B</div>
+      <div class="who">
+        <select id="agent" aria-label="Chọn agent">
+          <option>Claude Code</option><option>Gemini CLI</option><option>Agent tuỳ chỉnh…</option>
+        </select>
+        <div class="status"><i class="dot" id="dot"></i><span id="stat">Đã kết nối qua ACP</span></div>
+      </div>
+      <button class="icon" id="newBtn" title="Cuộc trò chuyện mới" aria-label="Cuộc trò chuyện mới">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M9 3v12M3 9h12"/></svg>
+      </button>
+      <button class="icon" title="Đóng" aria-label="Đóng cửa sổ chat">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l10 10M14 4L4 14"/></svg>
+      </button>
+    </header>
+
+    <div class="modes" role="group" aria-label="Chế độ">
+      <button aria-pressed="true">Hỏi đáp</button>
+      <button aria-pressed="false">Ghi chú</button>
+      <button aria-pressed="false">Tự động</button>
+    </div>
+
+    <div class="feed" id="feed" aria-live="polite"></div>
+
+    <div class="composer">
+      <div class="box">
+        <div class="chips" id="chips"></div>
+        <textarea id="input" rows="1" placeholder="Hỏi agent về phần đang đọc…" aria-label="Tin nhắn"></textarea>
+        <div class="bar">
+          <span class="hint">Enter để gửi · Shift+Enter xuống dòng</span>
+          <button class="send" id="send" aria-label="Gửi" disabled></button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* ===== Cầu nối ACP =====
+   Gắn vào client ACP của bạn:
+   - Khi nhận notification `session/update` → gọi  BookGraphChat.handleUpdate(params.update)
+   - Khi nhận request `session/request_permission` → trả về  BookGraphChat.requestPermission(params)
+       (Promise resolve ra optionId người dùng chọn)
+   - Khi người dùng gửi → BookGraphChat.onSend = (text, context) => { ...gửi session/prompt...; return promise }
+   - Khi bấm dừng → BookGraphChat.onCancel = () => { ...gửi session/cancel... }
+   Bên dưới là bản mô phỏng để xem giao diện hoạt động. */
+
+const $ = s => document.querySelector(s);
+const feed = $('#feed'), input = $('#input'), sendBtn = $('#send'), chips = $('#chips');
+const SEND = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>';
+const STOP = '<svg width="14" height="14" viewBox="0 0 14 14"><rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor"/></svg>';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const inline = s => s.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`(.+?)`/g,'<code>$1</code>');
+function md(s){
+  return esc(s).split(/\n{2,}/).map(p => {
+    const L = p.split('\n');
+    if (L.every(l => /^- /.test(l))) return '<ul>' + L.map(l => '<li>' + inline(l.slice(2)) + '</li>').join('') + '</ul>';
+    return '<p>' + inline(p).replace(/\n/g,'<br>') + '</p>';
+  }).join('');
+}
+function node(tag, cls, html){ const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+function add(n){
+  const near = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+  feed.appendChild(n);
+  if (near) feed.scrollTop = feed.scrollHeight;
+}
+const stick = () => { if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120) feed.scrollTop = feed.scrollHeight; };
+
+/* ----- trạng thái ----- */
+let running = false, cancelled = false, cur = null;
+const context = { section: '11.1. Graphical Models', selection: 'Although such graphical models have nodes and edges much like neural network diagrams, their interpretation is specifically probabilistic…' };
+
+function renderChips(){
+  chips.innerHTML = '';
+  if (context.section) chips.appendChild(chip('Đang đọc: ' + context.section, () => { context.section = null; renderChips(); }));
+  if (context.selection) chips.appendChild(chip('Đoạn chọn: ' + context.selection, () => { context.selection = null; renderChips(); }));
+}
+function chip(text, onRemove){
+  const c = node('div','chip','<span></span><button aria-label="Bỏ">×</button>');
+  c.firstChild.textContent = text; c.title = text;
+  c.lastChild.onclick = onRemove; return c;
+}
+
+function setRunning(v){
+  running = v;
+  sendBtn.innerHTML = v ? STOP : SEND;
+  sendBtn.setAttribute('aria-label', v ? 'Dừng' : 'Gửi');
+  sendBtn.disabled = !v && !input.value.trim();
+  $('#dot').classList.toggle('busy', v);
+  $('#stat').textContent = v ? 'Agent đang làm việc…' : 'Đã kết nối qua ACP';
+}
+
+function showEmpty(){
+  feed.innerHTML = '';
+  const e = node('div','empty',
+    '<h2>Hỏi agent về cuốn sách bạn đang đọc.</h2><p>Agent nhìn thấy mục hiện tại và đoạn bạn đang chọn.</p>' +
+    '<div class="sugg"></div>');
+  ['Tóm tắt mục này bằng tiếng Việt','Giải thích khác nhau giữa sơ đồ mạng nơ-ron và mô hình đồ thị xác suất','Ghi chú đoạn đang chọn vào sổ tay']
+    .forEach(t => { const b = node('button',null,t); b.onclick = () => { input.value = t; send(); }; e.lastChild.appendChild(b); });
+  feed.appendChild(e);
+}
+
+/* ----- hiển thị một lượt của agent ----- */
+function startAgentTurn(){
+  const body = node('div','body');
+  const t = node('div','turn agent','<div class="logo" aria-hidden="true">B</div>');
+  t.appendChild(body); add(t);
+  cur = { body, msg:null, text:'', thought:null, thoughtText:'', tools:{}, plan:null };
+}
+function handleUpdate(u){
+  if (!cur) startAgentTurn();
+  switch (u.sessionUpdate){
+    case 'agent_thought_chunk': {
+      if (!cur.thought){
+        const d = node('details','thought','<summary>Đang suy nghĩ…</summary><div></div>');
+        cur.body.appendChild(d); cur.thought = d;
+      }
+      cur.thoughtText += u.content.text;
+      cur.thought.lastChild.textContent = cur.thoughtText; break;
+    }
+    case 'agent_message_chunk': {
+      if (!cur.msg){ cur.msg = node('div','msg caret'); cur.body.appendChild(cur.msg); }
+      cur.text += u.content.text;
+      cur.msg.innerHTML = md(cur.text); break;
+    }
+    case 'plan': {
+      if (!cur.plan){ cur.plan = node('div','plan','<b>Kế hoạch</b><ol></ol>'); cur.body.appendChild(cur.plan); }
+      const mark = {completed:'✓', in_progress:'●', pending:'○'};
+      cur.plan.lastChild.innerHTML = u.entries.map(e =>
+        `<li class="${e.status}"><i>${mark[e.status]||'○'}</i><span>${esc(e.content)}</span></li>`).join(''); break;
+    }
+    case 'tool_call': {
+      const k = {read:'R', edit:'E', search:'S', fetch:'F', execute:'>'}[u.kind] || '·';
+      const c = node('div','tool',
+        `<button aria-expanded="false"><span class="k">${k}</span><span class="t"></span><span class="tag"></span></button><pre></pre>`);
+      c.querySelector('.t').textContent = u.title;
+      c.firstChild.onclick = () => { const o = c.classList.toggle('open'); c.firstChild.setAttribute('aria-expanded', o); };
+      cur.tools[u.toolCallId] = c; cur.body.appendChild(c);
+      toolStatus(c, u.status || 'pending', u.content); break;
+    }
+    case 'tool_call_update': {
+      const c = cur.tools[u.toolCallId]; if (c) toolStatus(c, u.status, u.content, u.title); break;
+    }
+  }
+  stick();
+}
+function toolStatus(c, s, content, title){
+  const label = {pending:'Chờ', in_progress:'Đang chạy', completed:'Xong', failed:'Lỗi'};
+  c.dataset.s = s || 'pending';
+  c.querySelector('.tag').textContent = label[s] || s;
+  if (title) c.querySelector('.t').textContent = title;
+  if (content) c.querySelector('pre').textContent = content;
+}
+function finishTurn(){
+  if (!cur) return;
+  cur.msg && cur.msg.classList.remove('caret');
+  if (cur.thought) cur.thought.firstChild.textContent = 'Đã suy nghĩ';
+  cur = null;
+}
+
+/* ----- xin quyền ----- */
+function requestPermission(req){
+  if (!cur) startAgentTurn();
+  return new Promise(resolve => {
+    const box = node('div','perm','<p></p><div class="row"></div>');
+    box.firstChild.textContent = req.toolCall.title;
+    req.options.forEach(o => {
+      const b = node('button', o.kind.startsWith('allow') ? 'allow' : '', esc(o.name));
+      b.onclick = () => { box.classList.add('done'); box.firstChild.textContent += ' — ' + o.name; resolve(o.optionId); };
+      box.lastChild.appendChild(b);
+    });
+    cur.body.appendChild(box); stick();
+  });
+}
+
+/* ----- gửi tin ----- */
+async function send(){
+  if (running){ cancelled = true; api.onCancel(); return; }
+  const text = input.value.trim(); if (!text) return;
+  const ctx = {...context};
+  if (feed.querySelector('.empty')) feed.innerHTML = '';
+  if (ctx.selection){ const q = node('div','quote'); q.textContent = ctx.selection; q.style.maxWidth = '86%'; q.style.alignSelf = 'flex-end'; add(q); }
+  const u = node('div','turn user'); const b = node('div','bubble'); b.textContent = text; u.appendChild(b); add(u);
+  input.value = ''; autosize(); cancelled = false; setRunning(true);
+  try { await api.onSend(text, ctx); } catch (e) {
+    startAgentTurn(); handleUpdate({sessionUpdate:'agent_message_chunk', content:{text:'**Không gửi được.** Kiểm tra kết nối với agent rồi thử lại.'}});
+  }
+  finishTurn(); setRunning(false);
+}
+function autosize(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight,160) + 'px'; if(!running) sendBtn.disabled = !input.value.trim(); }
+input.addEventListener('input', autosize);
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); send(); } });
+sendBtn.onclick = send;
+$('#newBtn').onclick = () => { if (running) return; showEmpty(); };
+document.querySelectorAll('.modes button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.modes button').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+
+/* ----- mô phỏng agent (thay bằng ACP thật) ----- */
+const step = async ms => { await sleep(ms); if (cancelled) throw 0; };
+async function demoPrompt(){
+  try {
+    startAgentTurn();
+    for (const w of 'Người dùng đang đọc mục 11.1. Cần so sánh hai loại sơ đồ. '.split(' ')){ handleUpdate({sessionUpdate:'agent_thought_chunk',content:{text:w+' '}}); await step(40); }
+    const plan = s => [
+      {content:'Đọc mục 11.1 trong sách', status:s[0]},
+      {content:'Ghi lại ý chính vào sổ tay', status:s[1]},
+      {content:'Trả lời bằng tiếng Việt', status:s[2]}];
+    handleUpdate({sessionUpdate:'plan', entries:plan(['in_progress','pending','pending'])});
+    handleUpdate({sessionUpdate:'tool_call', toolCallId:'t1', title:'Đọc “11.1. Graphical Models”', kind:'read', status:'in_progress'});
+    await step(900);
+    handleUpdate({sessionUpdate:'tool_call_update', toolCallId:'t1', status:'completed', content:'Đã đọc 1 842 ký tự từ my-book/deep-learning/ch11.md'});
+    handleUpdate({sessionUpdate:'plan', entries:plan(['completed','in_progress','pending'])});
+    const perm = requestPermission({
+      toolCall:{title:'Agent muốn tạo ghi chú “Mô hình đồ thị vs. sơ đồ mạng nơ-ron” trong sổ tay'},
+      options:[{optionId:'once',name:'Cho phép một lần',kind:'allow_once'},{optionId:'always',name:'Luôn cho phép',kind:'allow_always'},{optionId:'no',name:'Từ chối',kind:'reject_once'}]});
+    const choice = await Promise.race([perm, new Promise(r => { const t = setInterval(() => { if (cancelled){ clearInterval(t); r('no'); } }, 100); })]);
+    if (cancelled) throw 0;
+    handleUpdate({sessionUpdate:'tool_call', toolCallId:'t2', title:'Tạo ghi chú trong sổ tay', kind:'edit', status: choice === 'no' ? 'failed' : 'in_progress'});
+    await step(600);
+    if (choice !== 'no') handleUpdate({sessionUpdate:'tool_call_update', toolCallId:'t2', status:'completed', content:'notes/ch11-graphical-models.md (+14 dòng)'});
+    handleUpdate({sessionUpdate:'plan', entries:plan(['completed', choice==='no'?'pending':'completed','in_progress'])});
+    const ans = choice === 'no'
+      ? 'Mình đã bỏ qua bước ghi chú. Về nội dung:\n\n- **Sơ đồ mạng nơ-ron** (màu xanh) mô tả luồng tính toán.\n- **Mô hình đồ thị xác suất** (màu đỏ) mô tả quan hệ giữa các biến ngẫu nhiên.'
+      : 'Đã ghi chú xong. Điểm khác nhau chính:\n\n- **Sơ đồ mạng nơ-ron** (màu xanh) mô tả luồng tính toán từ đầu vào đến đầu ra.\n- **Mô hình đồ thị xác suất** (màu đỏ) mô tả phụ thuộc giữa các biến ngẫu nhiên, nên có ngữ nghĩa xác suất phong phú hơn.\n\nBạn muốn mình giải thích tiếp về `đồ thị có hướng` không?';
+    for (const w of ans.split(/(?<=\s)/)){ handleUpdate({sessionUpdate:'agent_message_chunk',content:{text:w}}); await step(28); }
+    handleUpdate({sessionUpdate:'plan', entries:plan(['completed','completed','completed'])});
+  } catch (e) { if (e !== 0) throw e; }
+}
+
+const api = window.BookGraphChat = { handleUpdate, requestPermission, onSend: demoPrompt, onCancel: () => {} };
+
+renderChips(); showEmpty(); setRunning(false);
+</script>
+</body>
+</html>

@@ -38,7 +38,7 @@ _MATH_FUNCTION = re.compile(
 )
 _MATH_DISPLAY_COMMAND = re.compile(
     r"\\(?:frac|d?frac|binom|choose|sum|prod|int|iint|iiint|oint|nabla|partial|"
-    r"mathbb|mathbf|boldsymbol|pmb|operatorname|left|right|begin)(?![A-Za-z])"
+    r"mathbb|mathbf|boldsymbol|pmb|operatorname|left|right|begin|stackrel)(?![A-Za-z])"
 )
 _MATH_TAG = re.compile(r"\\tag\s*(?:\{[^{}\n]*\}|\([^()\n]*\))")
 
@@ -268,9 +268,11 @@ def _is_display_math(value: str) -> bool:
         _MATH_DISPLAY_COMMAND.search(value)
         or _MATH_FUNCTION.search(value)
     )
+    has_relation = bool(_MATH_RELATION.search(value))
+    has_notation = bool(_MATH_NOTATION.search(value))
     return bool(
-        has_math_signal
-        and (_MATH_RELATION.search(value) or "\\tag" in value or _MATH_NOTATION.search(value))
+        (has_math_signal and (has_relation or "\\tag" in value or has_notation))
+        or (has_relation and has_notation)
     )
 
 

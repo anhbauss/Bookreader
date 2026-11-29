@@ -14,6 +14,12 @@ describe("MarkdownArticle math rendering", () => {
     ).toBe("![Figure](/api/assets/signals/figure%20one.jpg)");
   });
 
+  it("preserves nested staged asset paths", () => {
+    expect(
+      resolveBookGraphImageLinks("![Table](images/tables/table 1.jpg)", "signals"),
+    ).toBe("![Table](/api/assets/signals/tables/table%201.jpg)");
+  });
+
   it("typesets inline LaTeX with KaTeX", () => {
     const html = renderToStaticMarkup(<MarkdownArticle source="The value is $\\frac{1}{2}$." />);
 
@@ -41,6 +47,17 @@ describe("MarkdownArticle math rendering", () => {
     expect(html).toContain('class="math-display math-repair-target"');
     expect(html).toContain('class="katex-display"');
     expect(html).not.toContain("<p>");
+  });
+
+  it("typesets math containing an escaped Agent newline", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownArticle source={String.raw`$$
+\mathcal N\left(\nx_i \,\middle|\, x_i\right)
+$$`} />,
+    );
+
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("math-pending");
   });
 
   it("renders fenced source code as a code block", () => {
@@ -103,6 +120,17 @@ describe("MarkdownArticle math rendering", () => {
     expect(html).toContain('class="katex-display"');
   });
 
+  it("typesets bare OCR TeX without a tag or braced script", () => {
+    const html = renderToStaticMarkup(
+      <MarkdownArticle source={String.raw`\operatorname{rank}(A) = n`} />,
+    );
+
+    expect(html).toContain('class="math-display math-repair-target"');
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("<p>");
+    expect(html).not.toContain("math-error");
+  });
+
   it("renders tagged display math instead of exposing its TeX source", () => {
     const html = renderToStaticMarkup(
       <MarkdownArticle source={"$$\n\\begin{array}{r c l} x & = & \\frac{1}{2} \\end{array} \\tag{2.71}\n$$"} />,
@@ -162,6 +190,13 @@ describe("MinerU Markdown compatibility", () => {
 
   it("typesets dollar math inside an HTML table", () => {
     expect(render('<table><tr><td>$\\frac{1}{2}$</td></tr></table>')).toContain('class="mfrac"');
+  });
+
+  it("renders ordinary math alongside a raw HTML table without crashing", () => {
+    const html = render("Text $x$.\n\n<table><tr><td>$a$ and $b$</td></tr></table>\n\n$$\nx=1\n$$");
+    expect(html).toContain("<table>");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain("Text");
   });
 
   it("supports alternate TeX delimiters and embedded environments", () => {

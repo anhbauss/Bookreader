@@ -88,7 +88,10 @@ export function useSectionTranslation(docId: string, sectionId: string, lang: st
         finishWaiting();
       }
       previousCoverage = signature;
-      if (active()) timer = window.setTimeout(() => void poll(), 1500);
+      const waitingForCurrentSection = action?.scope === scope && action.phase === "waiting";
+      if (active() && (waitingForCurrentSection || latestCoverage?.status === "queued" || latestCoverage?.status === "running")) {
+        timer = window.setTimeout(() => void poll(), 1500);
+      }
     };
     void poll();
     return () => { cancelled = true; window.clearTimeout(timer); };

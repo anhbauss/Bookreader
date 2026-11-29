@@ -4,6 +4,7 @@ import type { Position } from "unist";
 import { visit, SKIP } from "unist-util-visit";
 import { extractEquationTag, normalizeMathSource } from "./math-source";
 import { defaultSchema } from "rehype-sanitize";
+import { blockIdForPosition, type SourceBlockRange } from "./selection-context";
 
 export interface SourceRange { start: number; end: number }
 
@@ -12,13 +13,15 @@ function legacyMath(value: string): string {
   return normalizeMathSource(expression.replace(/\\([{}])/g, "$1")) + (equationTag ? `\\tag{${equationTag}}` : "");
 }
 
+const RAW_MATH_COMMAND = /\\(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|mathcal|mathit|operatorname|boldsymbol|pmb|stackrel|underset|overset|arg|max|min|widehat|widetilde|hat|bar|overline|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|phi|Omega|Sigma|Phi|leq|leqslant|geq|geqslant|neq|approx|equiv|in|notin|subset|subseteq|cup|cap|to|rightarrow|leftarrow|longleftrightarrow|tag)\b/;
+
 function rawMath(value: string): boolean {
   // Compatibility for older canonical sections that lost their math delimiters.
   // Require TeX commands, not merely an equals sign in a prose sentence.
   if (value.includes("\\begin") && !value.trimStart().startsWith("\\begin")) return false;
   if (/^\p{L}{3,}(?:\s|:)/u.test(value.trimStart()) || value.includes("\\(")) return false;
   return /\\[a-zA-Z]+/.test(value) && !value.includes("$") &&
-    /(?:\\(?:frac|sum|int|begin|tag|stackrel|exp|lim)\b|[_^]\s*\\?\{)/.test(value) &&
+    (RAW_MATH_COMMAND.test(value) || /[_^]\s*\\?\{/.test(value)) &&
     !/[.!?]\s+\p{L}{3,}/u.test(value);
 }
 
@@ -39,13 +42,15 @@ export function remarkMineru({ onRanges }: { onRanges: (ranges: SourceRange[]) =
   return (tree: Root, file: { value: unknown }) => {
     const source = String(file.value);
     onRanges(tree.children.flatMap((node) => {
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       return start === undefined || end === undefined ? [] : [{ start, end }];
     }));
     visit(tree, (node, index, parent) => {
       if (node.type === "code" || node.type === "inlineCode" || node.type === "math" || node.type === "inlineMath") return SKIP;
       if (node.type === "paragraph" && parent && index !== undefined) {
-        const raw = source.slice(node.position?.start.offset, node.position?.end.offset).trim();
+        const start = node.position?.start?.offset, end = node.position?.end?.offset;
+        if (start === undefined || end === undefined) return;
+        const raw = source.slice(start, end).trim();
         const bracket = /^\\\[([\s\S]*)\\\]$/.exec(raw);
         if (bracket || (node.children.every((child) => child.type === "text" || child.type === "emphasis" || child.type === "strong") && rawMath(raw))) {
           parent.children[index] = mathNode(bracket?.[1] ?? legacyMath(raw), true, node.position);
@@ -53,7 +58,7 @@ export function remarkMineru({ onRanges }: { onRanges: (ranges: SourceRange[]) =
         }
       }
       if (node.type !== "text" || !parent || index === undefined) return;
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       if (start === undefined || end === undefined) return;
       const raw = source.slice(start, end);
       // Alternate TeX delimiters and complete environments outside $...$.
@@ -96,7 +101,7 @@ export function rehypeMineru({ source }: { source: string }) {
   return (tree: HtmlRoot) => {
     const htmlTables: SourceRange[] = [];
     visit(tree, "element", (node) => {
-      const start = node.position?.start.offset, end = node.position?.end.offset;
+      const start = node.position?.start?.offset, end = node.position?.end?.offset;
       if (node.tagName === "table" && start !== undefined && end !== undefined && source.slice(start, start + 6).toLowerCase() === "<table") {
         htmlTables.push({ start, end });
       }
@@ -117,7 +122,9 @@ export function rehypeMineru({ source }: { source: string }) {
       // has already become code nodes and is excluded above.
       const children: Element["children"] = [];
       for (const child of node.children) {
-        if (child.type !== "text" || !htmlTables.some((range) => (child.position?.start.offset ?? -1) >= range.start && (child.position?.end.offset ?? Infinity) <= range.end)) {
+        // rehype-raw can give generated text a position with missing endpoints.
+        // Preserve that text without inventing offsets into the original source.
+        if (child.type !== "text" || !htmlTables.some((range) => (child.position?.start?.offset ?? -1) >= range.start && (child.position?.end?.offset ?? Infinity) <= range.end)) {
           children.push(child); continue;
         }
         const pattern = /(?<!\\)\$\$([\s\S]*?)\$\$|(?<!\\)\$([^$\n]+)\$|\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g;
@@ -133,6 +140,17 @@ export function rehypeMineru({ source }: { source: string }) {
       }
       node.children = children;
     });
+  };
+}
+
+/** Attach canonical BookGraph block ids to rendered root blocks for selection capture. */
+export function rehypeBlockIds({ ranges }: { ranges: SourceBlockRange[] }) {
+  return (tree: HtmlRoot) => {
+    for (const node of tree.children) {
+      if (node.type !== "element") continue;
+      const blockId = blockIdForPosition(node.position, ranges);
+      if (blockId) node.properties["data-block-id"] = blockId;
+    }
   };
 }
 

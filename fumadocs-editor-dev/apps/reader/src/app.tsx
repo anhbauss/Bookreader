@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getAcceptedSectionRepair,
   getDocumentReadingProgress,
@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { loadDocumentMetadata, loadOutline, loadSection } from "./content";
 import { MarkdownArticle, resolveBookGraphImageLinks } from "./markdown";
+import { ReaderErrorBoundary } from "./reader-error-boundary";
 import { MemoryPanel, ProgressPanel } from "./reader-panels";
 import { planIdForDocument, progressFromMarkRead, type MarkReadState, type ReaderProgressState } from "./reading";
 import { canonicalSectionId, sectionUrl, validateReaderRoute } from "./reader";
@@ -24,6 +25,8 @@ import { desktopApi, isDesktopApp } from "./desktop";
 import { Onboarding, useDesktopBootstrap } from "./onboarding";
 import { ReaderDrawer, ReaderHeader, ReaderInsights, SearchModal, useReaderPreferences, VisualSettingsPopover } from "./reader-experience";
 import type { ReaderOutline, ReaderSection } from "./types";
+import type { ReaderSelection } from "./selection-context";
+import { ReaderChat } from "./reader-chat";
 
 const TRANSLATION_LANGUAGE = import.meta.env.VITE_BOOKGRAPH_TRANSLATION_LANGUAGE?.trim() || "vi";
 
@@ -146,12 +149,15 @@ export function App() {
       onOpenBook={({ docId, sectionId }) => navigate(docId, sectionId)}
     />;
   }
-  return <ReaderApp onBackToLibrary={() => {
+  const backToLibrary = () => {
     void desktopApi().backToLibrary().finally(() => {
       window.history.pushState({}, "", window.location.pathname);
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
-  }} />;
+  };
+  return <ReaderErrorBoundary resetKey={routeKey} onBackToLibrary={backToLibrary}>
+    <ReaderApp onBackToLibrary={backToLibrary} />
+  </ReaderErrorBoundary>;
 }
 
 function LegacyLibraryPage() {
@@ -202,6 +208,8 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [activeSelection, setActiveSelection] = useState<ReaderSelection | null>(null);
   const bookmark = useReadingPosition(location.docId, canonicalSectionId(location.docId, location.sectionId), (id) => {
     const target = new URLSearchParams(window.location.search);
     target.set("section", new URLSearchParams(sectionUrl(location.docId, id)).get("section")!);
@@ -303,6 +311,10 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
   }, [location.docId]);
 
   useEffect(() => {
+    setActiveSelection(null);
+  }, [location.docId, location.sectionId, mode]);
+
+  useEffect(() => {
     if (!location.docId || validateReaderRoute(location.docId, location.sectionId) !== null) return;
     let cancelled = false;
     setProgressState({ status: "loading", progress: null, error: null });
@@ -319,6 +331,9 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
     && (translationState.status === "ready" || translationState.status === "error");
   const go = (sectionId: string | null) => { if (sectionId) navigate(location.docId, sectionId, mode); };
   const changeMode = (nextMode: ReadingMode) => { setMode(nextMode); navigate(location.docId, location.sectionId, nextMode); };
+  const onSelectionChange = useCallback((selection: ReaderSelection | null) => {
+    setActiveSelection(selection);
+  }, []);
   const repairCurrentContent = (content: string, context: string, kind: "formula" | "markdown" | "region"): Promise<string> => {
     if (!section) return Promise.reject(new Error("Section is not available"));
     return repairSectionContent(location.docId, section.bookgraph.id, content, context, kind)
@@ -401,24 +416,24 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); setDrawerOpen(false); setInsightsOpen(false); }
-      if (preferences.vertical || searchOpen || settingsOpen || drawerOpen || insightsOpen || (event.target instanceof HTMLInputElement)) return;
-      if (event.key === "ArrowLeft") go(section?.bookgraph.prev_id ?? null);
+      if (event.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); setDrawerOpen(false); setInsightsOpen(false); setChatOpen(false); }
+      if (preferences.vertical || searchOpen || settingsOpen || drawerOpen || insightsOpen || chatOpen || (event.target instanceof HTMLInputElement)) return;
       if (event.key === "ArrowRight") go(section?.bookgraph.next_id ?? null);
     };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
-  }, [preferences.vertical, searchOpen, settingsOpen, drawerOpen, insightsOpen, section]);
+  }, [preferences.vertical, searchOpen, settingsOpen, drawerOpen, insightsOpen, chatOpen, section]);
 
   const readerSource = section ? resolveBookGraphImageLinks(repairedOriginal ?? section.body, location.docId) : "";
   const [firstPage, secondPage] = useMemo(() => splitSequentialPages(readerSource), [readerSource]);
   return (
     <div className={`reader-shell reader-experience reader-font-${preferences.font} reader-size-${preferences.size} reader-mode-${mode} ${(mode !== "bilingual" && preferences.vertical) ? "reader-vertical" : ""}`} data-reader-theme={preferences.theme}>
-      <ReaderHeader title={bookTitle ?? location.docId ?? "Book Reader"} author={bookAuthor} onSearch={() => setSearchOpen(true)} onSettings={() => setSettingsOpen((value) => !value)} onPanel={() => setDrawerOpen(true)} onBookmark={() => void bookmark.toggle()} bookmarked={bookmark.bookmarked} bookmarkDisabled={!section || bookmark.status !== "ready"} onLibrary={onBackToLibrary} insightsOpen={insightsOpen} onInsights={() => { setInsightsOpen((value) => !value); setSettingsOpen(false); }} />
+      <ReaderHeader title={bookTitle ?? location.docId ?? "Book Reader"} author={bookAuthor} onSearch={() => setSearchOpen(true)} onSettings={() => setSettingsOpen((value) => !value)} onPanel={() => setDrawerOpen(true)} onBookmark={() => void bookmark.toggle()} bookmarked={bookmark.bookmarked} bookmarkDisabled={!section || bookmark.status !== "ready"} onLibrary={onBackToLibrary} insightsOpen={insightsOpen} onInsights={() => { setInsightsOpen((value) => !value); setSettingsOpen(false); }} chatOpen={chatOpen} onChat={() => { setChatOpen((value) => !value); setSettingsOpen(false); }} />
       {bookmark.message && <p key={bookmark.message} role="status" className="reader-bookmark-status" onAnimationEnd={bookmark.dismissMessage}>{bookmark.message}</p>}
       {settingsOpen && <div className="visual-settings-anchor"><VisualSettingsPopover theme={preferences.theme} font={preferences.font} size={preferences.size} vertical={preferences.vertical} showVertical={mode !== "bilingual"} onTheme={preferences.setTheme} onFont={preferences.setFont} onSize={preferences.setSize} onVertical={preferences.setVertical} /></div>}
       {searchOpen && <SearchModal source={readerSource} onClose={() => setSearchOpen(false)} onResult={(id) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" })} />}
       <ReaderDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} mode={mode} onMode={changeMode}><aside className="toc" aria-label="Table of contents"><div className="toc-heading"><span>Contents</span></div>{tree.map((node) => <button key={node.id} className={`toc-item level-${Math.min(node.level, 4)} ${node.id === currentId ? "active" : ""}`} onClick={() => go(node.id)}>{node.title}</button>)}</aside></ReaderDrawer>
-      <main className={`reader-main reader-reading-area reader-main-${mode} ${(mode !== "bilingual" && preferences.vertical) ? `reader-main-${mode}-vertical` : ""}`}>
+      <div className="reader-workspace">
+      <main className={`reader-main reader-reading-area reader-main-${mode} ${(mode !== "bilingual" && preferences.vertical) ? `reader-main-${mode}-vertical` : ""}`} data-active-section={section?.bookgraph.id} data-selection-start={activeSelection?.startBlockId} data-selection-end={activeSelection?.endBlockId}>
         {error ? <State title="Unable to open reader" message={error} /> : !section ? <State title="Loading section" message="Reading immutable BookGraph content…" /> : <article>
           <p className="reader-chapter-label">{section.bookgraph.heading_path.join(" / ")}</p>
           <h1>{repairedTitle ?? section.title}</h1>
@@ -428,8 +443,8 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
               <CoveragePanel state={coverageState} action={translationAction} onStart={startCoverage} />
               {showTranslationAction && <section className="translation-retry" aria-label="Translate this section"><div><strong>Translation unavailable</strong><span>This section has no usable Vietnamese yet.</span></div><button type="button" disabled={translationAction !== "idle"} onClick={requestCurrentTranslation}>{translationAction === "next" ? "Translating…" : "Translate this section"}</button></section>}
             </div>
-            <div className="bilingual"><section><div className="language-label">Original</div><h2 className="original-section-title">{repairedTitle ?? section.title}</h2><MarkdownArticle source={resolveBookGraphImageLinks(repairedOriginal ?? section.body, location.docId)} onRepairContent={repairCurrentContent} /></section><section><div className="language-label">Vietnamese</div><h2 className="translation-section-title">{translationState.translation?.translated_title ?? section.title}</h2><TranslationContent state={translationState} language={TRANSLATION_LANGUAGE} docId={location.docId} onRepairContent={repairCurrentContent} contentOverride={repairedTranslation} /></section></div>
-          </> : preferences.vertical ? <MarkdownArticle source={readerSource} className="reader-prose reader-paged-prose original-vertical-columns" onRepairContent={repairCurrentContent} /> : <MarkdownArticle source={readerSource} className="reader-prose reader-paged-prose" onRepairContent={repairCurrentContent} />}
+            <div className="bilingual"><section><div className="language-label">Original</div><h2 className="original-section-title">{repairedTitle ?? section.title}</h2><MarkdownArticle source={resolveBookGraphImageLinks(repairedOriginal ?? section.body, location.docId)} sourceBlocks={section.sourceBlocks} onSelectionChange={onSelectionChange} onRepairContent={repairCurrentContent} /></section><section><div className="language-label">Vietnamese</div><h2 className="translation-section-title">{translationState.translation?.translated_title ?? section.title}</h2><TranslationContent state={translationState} language={TRANSLATION_LANGUAGE} docId={location.docId} onRepairContent={repairCurrentContent} contentOverride={repairedTranslation} /></section></div>
+          </> : preferences.vertical ? <MarkdownArticle source={readerSource} sourceBlocks={section.sourceBlocks} onSelectionChange={onSelectionChange} className="reader-prose reader-paged-prose original-vertical-columns" onRepairContent={repairCurrentContent} /> : <MarkdownArticle source={readerSource} sourceBlocks={section.sourceBlocks} onSelectionChange={onSelectionChange} className="reader-prose reader-paged-prose" onRepairContent={repairCurrentContent} />}
           <nav className="section-navigation reader-pagination" aria-label="Section navigation">
             <button disabled={!section.bookgraph.prev_id} onClick={() => go(section.bookgraph.prev_id)}><ChevronLeft size={18} /> Previous Page</button>
             <button disabled={!section.bookgraph.next_id} onClick={() => go(section.bookgraph.next_id)}>Next Page <ChevronRight size={18} /></button>
@@ -452,6 +467,14 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
           </section>}
         </article>}
       </main>
+      {section && <ReaderChat open={chatOpen} onClose={() => setChatOpen(false)} context={{
+        docId: section.bookgraph.doc_id,
+        sectionId: section.bookgraph.id,
+        title: repairedTitle ?? section.title,
+        outline: section.bookgraph.heading_path,
+        selection: activeSelection,
+      }} />}
+      </div>
       <ReaderInsights open={insightsOpen} onClose={() => setInsightsOpen(false)}>
         <ProgressPanel state={progressState} markState={markState} onMarkRead={onMarkRead} disabled={!section} />
         <MemoryPanel context={context} status={contextStatus} error={contextError} />

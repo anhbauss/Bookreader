@@ -8,6 +8,31 @@ Run the CLI with `uv run bookgraph --help`.
 
 Desktop packaging instructions are in `../scripts/release/README.md`.
 
+## Prepare a local Markdown book
+
+Install the parser and HTTP extras, then run the deterministic reader pipeline:
+
+```bash
+uv sync --extra parsers --extra http --extra dev
+uv run bookgraph ingest-pipeline /path/to/input-folder \
+  --output /path/to/workspace \
+  --doc-id <doc_id>
+uv run bookgraph serve-http /path/to/workspace --host 127.0.0.1 --port 8000
+```
+
+`ingest-pipeline` stages allowlisted local images without downloading remote
+assets, parses Markdown, segments sections, builds the index, and creates a
+reading plan. The reader consumes those canonical sections through the loopback
+HTTP API. Generated MDX is optional distribution output:
+
+```bash
+uv run bookgraph build-mdx /path/to/workspace <doc_id> \
+  --output-dir /path/to/generated-mdx
+```
+
+See [the CLI command contracts](docs/cli/commands.md#offline-reader-pipeline)
+for flags, outputs, and the desktop capability boundaries.
+
 ## API setup and choosing a model
 
 The desktop Sign in screen offers four connection types:

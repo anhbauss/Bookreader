@@ -116,10 +116,10 @@ The existing resolver protects *reading* existing artifacts but is not a substit
 The adapter’s public asset route should be:
 
 ```text
-GET /api/assets/{doc_id}/{basename}
+GET /api/assets/{doc_id}/{asset_path}
 ```
 
-It must validate both path components and serve only a regular, non-symlink-escaping file from `sources/parsed/<doc_id>/images/`, with a server-derived allowlisted content type. Do not expose BookGraph's absolute `AssetRef.path` to the browser.
+It must validate the document id and relative asset path, reject absolute paths, separators from another platform, and `.` / `..` components, then serve only a regular file that remains under `sources/parsed/<doc_id>/` after symlinks are resolved. The content type must come from a server-side image allowlist. Asset links normally resolve under `images/`, but BookGraph also accepts already-staged nested parser assets; the HTTP route must therefore preserve validated relative paths rather than discard their directories. Do not expose BookGraph's absolute `AssetRef.path` to the browser.
 
 Evidence: `src/bookgraph/assets.py`, `src/bookgraph/mcp/asset_views.py`, `src/bookgraph/mcp/loading.py`.
 
@@ -164,7 +164,7 @@ Create a **new read-only reader app** in the Fumadocs workspace (final app name/
 
 **Build strategy selected for T4:** stage/copy generated MDX into the new reader app's dedicated content directory. This fits the proven `apps/docs/content` Fumapress source model and keeps reader content immutable. The bridge must not modify original `sources/sections` files. A generated directory must be ignored by version control or otherwise clearly treated as build output.
 
-**Asset strategy selected for T4/T6:** generated MDX rewrites image links to `/api/assets/<doc_id>/<basename>`. The reader never reaches into BookGraph's workspace path or copies mutable original files into its own public directory.
+**Asset strategy selected for T4/T6:** generated MDX rewrites image links to `/api/assets/<doc_id>/<asset_path>`, preserving safe nested paths. The reader never reaches into BookGraph's workspace path or copies mutable original files into its own public directory.
 
 ### 5.3 Math and MDX constraints
 

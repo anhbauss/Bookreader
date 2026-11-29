@@ -8,6 +8,7 @@ and serves allowlisted staged images. Install it with ``bookgraph[http]``.
 from __future__ import annotations
 
 import threading
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -24,6 +25,7 @@ from bookgraph.mcp.errors import (
 )
 from bookgraph.reading_position import reading_position
 from bookgraph.repair_jobs import get_repair_job, start_repair_job
+from bookgraph.translations import validate_lang
 from bookgraph.utils import validate_slug_id
 from bookgraph.workspace import WorkspacePaths
 
@@ -39,6 +41,7 @@ def create_app(
     workspace: WorkspacePaths,
     *,
     bearer_token: str | None = None,
+    translation_action_token: str | None = None,
     allowed_origins: tuple[str, ...] | None = None,
 ) -> Any:
     """Create the optional ASGI app without leaking Starlette into core service code.
@@ -46,7 +49,9 @@ def create_app(
     ``bearer_token`` is intended for a desktop host that launches this server on a
     loopback port. It is deliberately optional so the Vite development proxy and
     existing command-line workflow remain usable. A packaged desktop application
-    must supply a freshly generated token.
+    must supply a freshly generated token. ``translation_action_token`` separately
+    authorizes the durable, provider-costing translation POST endpoints; without it,
+    those endpoints are disabled.
     """
 
     try:
@@ -81,17 +86,24 @@ def create_app(
             expected = f"Bearer {bearer_token}"
             if request.headers.get("authorization") != expected:
                 return _error(JSONResponse, 401, "unauthorized", "Authentication is required.")
+        if request.method == "POST" and request.url.path.endswith(("/coverage", "/next", "/retry")):
+            if translation_action_token is None:
+                return _error(JSONResponse, 403, "action_not_approved", "Translation generation is not enabled.")
+            if request.headers.get("x-bookgraph-translation-action") != translation_action_token:
+                return _error(JSONResponse, 403, "action_not_approved", "Translation action approval is required.")
         return await call_next(request)
 
     async def documents(_request: Request) -> Any:
         return response(lambda: service.list_documents(workspace))
 
     async def section(request: Request) -> Any:
+        include_blocks = request.query_params.get("include_blocks") == "true"
         return response(
             lambda: _section_view(
                 workspace,
                 request.path_params["doc_id"],
                 request.path_params["section_id"],
+                include_blocks=include_blocks,
             )
         )
 
@@ -165,7 +177,7 @@ def create_app(
                 workspace,
                 request.path_params["doc_id"],
                 request.path_params["section_id"],
-                request.path_params["lang"],
+                _translation_lang(request.path_params["lang"]),
                 include_content=True,
             )
         )
@@ -196,7 +208,9 @@ def create_app(
     async def translation_coverage(request: Request) -> Any:
         return response(
             lambda: service.get_translation_coverage(
-                workspace, request.path_params["doc_id"], request.path_params["lang"]
+                workspace,
+                request.path_params["doc_id"],
+                _translation_lang(request.path_params["lang"]),
             )
         )
 
@@ -208,11 +222,14 @@ def create_app(
             percent = payload.get("percent")
             if not isinstance(percent, int):
                 raise ReadingServiceError("Request body must contain an integer percent.")
+            lang = _translation_lang(request.path_params["lang"])
             view = service.request_translation_coverage(
-                workspace, request.path_params["doc_id"], request.path_params["lang"], percent
+                workspace, request.path_params["doc_id"], lang, percent
             )
-            start_worker(request.path_params["doc_id"], request.path_params["lang"])
+            start_worker(request.path_params["doc_id"], lang)
             return JSONResponse(_public_view(view))
+        except InvalidIdError as exc:
+            return _error(JSONResponse, 422, "validation_error", str(exc))
         except ReadingServiceError as exc:
             return _error(JSONResponse, 400, "service_error", str(exc))
 
@@ -222,14 +239,17 @@ def create_app(
             section_id = payload.get("current_section_id") if isinstance(payload, dict) else None
             if not isinstance(section_id, str):
                 raise ReadingServiceError("Request body must contain current_section_id.")
+            lang = _translation_lang(request.path_params["lang"])
             view = service.request_next_translation(
                 workspace,
                 request.path_params["doc_id"],
-                request.path_params["lang"],
+                lang,
                 section_id,
             )
-            start_worker(request.path_params["doc_id"], request.path_params["lang"])
+            start_worker(request.path_params["doc_id"], lang)
             return JSONResponse(_public_view(view))
+        except InvalidIdError as exc:
+            return _error(JSONResponse, 422, "validation_error", str(exc))
         except ReadingServiceError as exc:
             return _error(JSONResponse, 400, "service_error", str(exc))
 
@@ -242,15 +262,18 @@ def create_app(
                 raise ReadingServiceError("Request body must contain section_id.")
             if not isinstance(force, bool):
                 raise ReadingServiceError("force must be a boolean.")
+            lang = _translation_lang(request.path_params["lang"])
             view = service.retry_translation_section(
                 workspace,
                 request.path_params["doc_id"],
-                request.path_params["lang"],
+                lang,
                 section_id,
                 force=force,
             )
-            start_worker(request.path_params["doc_id"], request.path_params["lang"])
+            start_worker(request.path_params["doc_id"], lang)
             return JSONResponse(_public_view(view))
+        except InvalidIdError as exc:
+            return _error(JSONResponse, 422, "validation_error", str(exc))
         except ReadingServiceError as exc:
             return _error(JSONResponse, 400, "service_error", str(exc))
 
@@ -331,9 +354,9 @@ def create_app(
 
     async def asset(request: Request) -> Any:
         doc_id = request.path_params["doc_id"]
-        basename = request.path_params["basename"]
+        asset_path = request.path_params["asset_path"]
         try:
-            path, content_type = _asset_path(workspace, doc_id, basename)
+            path, content_type = _asset_path(workspace, doc_id, asset_path)
         except ValueError as exc:
             return _error(JSONResponse, 404, "not_found", str(exc))
         return FileResponse(path, media_type=content_type)
@@ -417,7 +440,7 @@ def create_app(
             methods=["POST"],
         ),
         Route("/api/concepts/{concept:str}", concept, methods=["GET"]),
-        Route("/api/assets/{doc_id:str}/{basename:str}", asset, methods=["GET"]),
+        Route("/api/assets/{doc_id:str}/{asset_path:path}", asset, methods=["GET"]),
     ]
     origins = allowed_origins or ("http://127.0.0.1:5173", "http://localhost:5173")
     return CORSMiddleware(
@@ -427,21 +450,25 @@ def create_app(
         ),
         allow_origins=list(origins),
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-BookGraph-Translation-Action"],
     )
 
 
-def _section_view(workspace: WorkspacePaths, doc_id: str, section_id: str) -> dict[str, Any]:
+def _section_view(
+    workspace: WorkspacePaths, doc_id: str, section_id: str, *, include_blocks: bool = False
+) -> dict[str, Any]:
     """Return one section while turning each local asset into a browser URL."""
 
-    view = service.get_section(workspace, doc_id, section_id, include_assets=True)
+    view = service.get_section(
+        workspace, doc_id, section_id, include_assets=True, include_blocks=include_blocks
+    )
     payload = view.model_dump()
     if view.id != section_id:
         payload["redirected_from"] = section_id
     payload["assets"] = [
         {
             **{key: value for key, value in asset.items() if key not in {"path", "link"}},
-            "url": f"/api/assets/{view.doc_id}/{Path(str(asset['link'])).name}",
+            "url": f"/api/assets/{view.doc_id}/{asset['link']}",
         }
         for asset in payload["assets"]
     ]
@@ -467,26 +494,46 @@ def _public_view(value: Any) -> Any:
     return value
 
 
-def _asset_path(workspace: WorkspacePaths, doc_id: str, basename: str) -> tuple[Path, str]:
+def _asset_path(workspace: WorkspacePaths, doc_id: str, asset_path: str) -> tuple[Path, str]:
     try:
         safe_doc_id = validate_slug_id(doc_id, field_name="doc_id")
     except ValueError as exc:
         raise ValueError("invalid document id") from exc
-    if Path(basename).name != basename or basename in {"", ".", ".."}:
+    candidate = Path(asset_path)
+    if (
+        not asset_path
+        or candidate.is_absolute()
+        or "\\" in asset_path
+        or any(part in {"", ".", ".."} for part in candidate.parts)
+    ):
         raise ValueError("invalid asset name")
-    suffix = Path(basename).suffix.lower()
+    suffix = candidate.suffix.lower()
     content_type = _ALLOWED_IMAGE_TYPES.get(suffix)
     if content_type is None:
         raise ValueError("asset type is not allowed")
-    images_root = workspace.sources_parsed / safe_doc_id / "images"
+    parsed_root = workspace.sources_parsed / safe_doc_id
     try:
-        root_real = images_root.resolve(strict=True)
-        path = (images_root / basename).resolve(strict=True)
+        root_real = parsed_root.resolve(strict=True)
     except OSError as exc:
         raise ValueError("asset not found") from exc
-    if not path.is_relative_to(root_real) or not path.is_file():
-        raise ValueError("asset not found")
-    return path, content_type
+    for candidate_path in (parsed_root / candidate, parsed_root / "images" / candidate):
+        try:
+            path = candidate_path.resolve(strict=True)
+        except OSError:
+            continue
+        if path.is_relative_to(root_real) and path.is_file():
+            return path, content_type
+    raise ValueError("asset not found")
+
+
+def _translation_lang(value: str) -> str:
+    try:
+        lang = validate_lang(value)
+        if not re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]+)*", lang):
+            raise ValueError(f"lang is not a supported language tag: {value!r}")
+        return lang
+    except ValueError as exc:
+        raise InvalidIdError(str(exc)) from exc
 
 
 def _error(response_type: Any, status: int, code: str, message: str) -> Any:
