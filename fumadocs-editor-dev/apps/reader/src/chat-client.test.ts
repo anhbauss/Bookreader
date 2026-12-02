@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createAgentRequest, parseSseEvents } from "./chat-client";
+import { describe, expect, it, vi } from "vitest";
+import { createAgentRequest, parseSseEvents, streamAgent, type AgentEvent } from "./chat-client";
 
 function sseStream(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -43,5 +43,27 @@ describe("reader chat bridge client", () => {
       { type: "TEXT_MESSAGE_CONTENT", delta: "Hello" },
       { type: "RUN_FINISHED" },
     ]);
+  });
+
+  it("rejects a stream that closes without an agent terminal event", async () => {
+    const events: AgentEvent[] = [];
+    const request = createAgentRequest("thread-1", "run-1", "message-1", "Explain this.", {
+      docId: "book",
+      sectionId: "book.chapter",
+      title: "Chapter",
+      outline: ["Chapter"],
+      selection: null,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(sseStream([
+      'data: {"type":"RUN_STARTED"}\n\n',
+    ]), { status: 200 })));
+
+    await expect(streamAgent(
+      { bridgeUrl: "http://bridge", bridgeCapabilityToken: "capability" },
+      request,
+      new AbortController().signal,
+      (event) => events.push(event),
+    )).rejects.toThrow("Reader chat stream ended before the agent completed.");
+    expect(events).toEqual([{ type: "RUN_STARTED" }]);
   });
 });

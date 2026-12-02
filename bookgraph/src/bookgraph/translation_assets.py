@@ -13,7 +13,8 @@ staged cannot be linked or checked, so for those the writer's claim still stands
 
 MinerU Markdown also renders some table crops as inline HTML instead of image
 links. Those tables count when the source's table blocks map unambiguously to its
-HTML tables in reading order and the translated body preserves each table exactly.
+HTML tables in reading order and the translated body preserves their structure,
+math and numeric values while translating cell prose.
 
 :func:`check_translation_assets` is the one entry point the translation tools and the
 translated export share, so they judge the same body the same way.
@@ -25,6 +26,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -52,6 +54,74 @@ def _html_tables(markdown: str) -> list[str]:
     ]
 
 
+_TABLE_MATH = re.compile(
+    r"(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$|(?<!\\)\$[^$\n]+?(?<!\\)\$"
+    r"|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]"
+)
+_TABLE_NUMBER = re.compile(r"[+−-]?(?:[0-9]+(?:[.,][0-9]+)*|[.,][0-9]+)(?:[eE][+−-]?[0-9]+)?")
+_TABLE_UNIT = re.compile(
+    r"[fpnumkMGμµ]?(?:Ω|ohm|H|F|S|V|A|W|Hz|m|s)(?:/[fpnumkMGμµ]?(?:m|s))?"
+)
+
+
+class _TableSignature(HTMLParser):
+    """Compare cell structure and protected values without comparing translated prose."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.events: list[object] = []
+        self.stack: list[str] = []
+        self.valid = True
+        self.data: list[str] = []
+
+    def _flush(self) -> None:
+        text = "".join(self.data).strip()
+        self.data.clear()
+        if not text:
+            return
+        if any(tag in {"code", "pre"} for tag in self.stack):
+            self.events.append(("code", text))
+            return
+        math = tuple(match.group() for match in _TABLE_MATH.finditer(text))
+        prose = _TABLE_MATH.sub("", text)
+        numbers = tuple(_TABLE_NUMBER.findall(prose))
+        # Units must stay readable and cannot change merely because labels translate.
+        unit = prose.strip() if _TABLE_UNIT.fullmatch(prose.strip()) else None
+        self.events.append(("text", bool(text), math, numbers, unit))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush()
+        if len({name for name, _ in attrs}) != len(attrs):
+            self.valid = False
+        self.events.append(("start", tag, tuple(sorted(attrs, key=lambda attr: attr[0]))))
+        if tag not in {"br", "img", "hr", "wbr"}:
+            self.stack.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in {"br", "img", "hr", "wbr"}:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        self._flush()
+        self.events.append(("end", tag))
+        if not self.stack or self.stack.pop() != tag:
+            self.valid = False
+
+    def handle_data(self, data: str) -> None:
+        self.data.append(data)
+
+
+def _table_signature(table: str) -> tuple[object, ...] | None:
+    parser = _TableSignature()
+    parser.feed(table)
+    parser.close()
+    parser._flush()
+    if not parser.valid or parser.stack:
+        return None
+    return tuple(parser.events)
+
+
 def _inline_table_blocks(
     section: Section, body: str, blocks: Mapping[str, CanonicalBlock],
     *, root: Path, parsed_dir: Path,
@@ -60,7 +130,7 @@ def _inline_table_blocks(
 
     MinerU's Markdown and canonical blocks share reading order. Table crops not
     linked as images correspond to the HTML tables only when their counts agree.
-    Exact source HTML (including cell values and math) must survive in the body;
+    Source cell structure, numeric values and math must survive in the body;
     a repeated table cannot stand in for two source occurrences. Ambiguous mappings
     fall back to requiring the crop image, as other parsers always do.
     """
@@ -87,11 +157,15 @@ def _inline_table_blocks(
             candidates.append(block_id)
     if len(candidates) != len(source_tables):
         return set()
-    remaining = Counter(_html_tables(body))
+    remaining = Counter(
+        signature for table in _html_tables(body)
+        if (signature := _table_signature(table)) is not None
+    )
     carried = set()
     for block_id, table in zip(candidates, source_tables, strict=True):
-        if remaining[table]:
-            remaining[table] -= 1
+        signature = _table_signature(table)
+        if signature is not None and remaining[signature]:
+            remaining[signature] -= 1
             carried.add(block_id)
     return carried
 

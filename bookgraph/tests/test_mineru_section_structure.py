@@ -175,3 +175,49 @@ def test_regrouping_existing_workspace_preserves_accepted_repairs_and_translatio
     backup = read_sections(Path(report["backup"]) / "sections/sections.jsonl")
     assert backup == original
     assert regroup_reading_workspace(tmp_path) == ("book", 2)
+
+
+def test_hyphen_numbering_keeps_chapters_separate_from_decimal_exercises() -> None:
+    original = _sections([
+        "Waves and Phasors", "Chapter Contents", "Objectives",
+        "1-1 Introduction", "1-1.1 History", "1-2 Traveling Waves",
+        "Chapter 1 Summary", "PROBLEMS", "Section 1-4: Traveling Waves",
+        "1.4 A wave traveling along a string is given by",
+        "Transmission Lines", "Chapter Contents", "Objectives",
+        "2-1 General Considerations", "2-1.1 The Role of Wavelength",
+        "2-2 Lumped-Element Model",
+    ])
+    grouped = group_reading_sections(original)
+    assert [s.title for s in grouped] == [
+        "Waves and Phasors", "1-1 Introduction", "1-2 Traveling Waves",
+        "Chapter 1 Summary", "PROBLEMS", "Transmission Lines",
+        "2-1 General Considerations", "2-2 Lumped-Element Model",
+    ]
+    assert grouped[1].heading_path == ["Waves and Phasors", "1-1 Introduction"]
+    assert grouped[6].heading_path == ["Transmission Lines", "2-1 General Considerations"]
+    assert "### 1-1.1 History" in grouped[1].text
+    assert "1.4 A wave" in grouped[4].text
+    assert "Transmission Lines" not in grouped[4].text
+    assert [block for s in grouped for block in s.block_ids] == [
+        block for s in original for block in s.block_ids
+    ]
+
+
+def test_hyphen_numbering_respects_requested_subsection_depth() -> None:
+    source = _sections(["Chapter", "1-1 Topic", "1-1.1 Detail", "1-2 Other"])
+    grouped = group_reading_sections(source, split_depth=3)
+    assert [s.level for s in grouped] == [1, 2, 3, 2]
+    assert [s.title for s in grouped] == [
+        "Chapter", "1-1 Topic", "1-1.1 Detail", "1-2 Other",
+    ]
+
+
+def test_incidental_hyphen_ranges_do_not_override_decimal_numbering() -> None:
+    source = _sections([
+        "Chapter", "1.1 Intro", "1.2 Topic", "1.3 Other",
+        "10-20 Voltage range", "20-30 Current range", "1.4 Final",
+    ])
+    grouped = group_reading_sections(source)
+    assert [s.title for s in grouped] == [
+        "Chapter", "1.1 Intro", "1.2 Topic", "1.3 Other", "1.4 Final",
+    ]

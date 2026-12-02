@@ -13,13 +13,15 @@ function legacyMath(value: string): string {
   return normalizeMathSource(expression.replace(/\\([{}])/g, "$1")) + (equationTag ? `\\tag{${equationTag}}` : "");
 }
 
+const RAW_MATH_COMMAND = /\\(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|mathcal|mathit|operatorname|boldsymbol|pmb|stackrel|underset|overset|arg|max|min|widehat|widetilde|hat|bar|overline|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|phi|Omega|Sigma|Phi|leq|leqslant|geq|geqslant|neq|approx|equiv|in|notin|subset|subseteq|cup|cap|to|rightarrow|leftarrow|longleftrightarrow|tag)\b/;
+
 function rawMath(value: string): boolean {
   // Compatibility for older canonical sections that lost their math delimiters.
   // Require TeX commands, not merely an equals sign in a prose sentence.
   if (value.includes("\\begin") && !value.trimStart().startsWith("\\begin")) return false;
   if (/^\p{L}{3,}(?:\s|:)/u.test(value.trimStart()) || value.includes("\\(")) return false;
   return /\\[a-zA-Z]+/.test(value) && !value.includes("$") &&
-    /(?:\\(?:frac|sum|int|begin|tag|stackrel|exp|lim)\b|[_^]\s*\\?\{)/.test(value) &&
+    (RAW_MATH_COMMAND.test(value) || /[_^]\s*\\?\{/.test(value)) &&
     !/[.!?]\s+\p{L}{3,}/u.test(value);
 }
 

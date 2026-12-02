@@ -26,6 +26,9 @@ interface ContentRepairHandler {
 const ContentRepairContext = createContext<ContentRepairHandler | null>(null);
 
 function renderKatex(expression: string, displayMode: boolean): { markup: string | null } {
+  // KaTeX's bundled fonts have no metrics for Vietnamese text. MathJax handles
+  // Unicode text without flooding the console or rendering fallback glyphs.
+  if (/[^\x00-\x7F]/.test(expression)) return { markup: null };
   const options = { displayMode, throwOnError: true, strict: "ignore" as const, trust: false };
   try { return { markup: katex.renderToString(expression, options) }; }
   catch {
@@ -180,11 +183,11 @@ function DisplayMath({
         : element.scrollWidth;
       const hostWidth = element.parentElement?.clientWidth || element.clientWidth;
       const overflow = inline ? naturalWidth - hostWidth > 1 : maxScroll > 1;
-      setScrollState({
-        overflow,
-        atStart: element.scrollLeft <= 1,
-        atEnd: element.scrollLeft >= maxScroll - 1,
-      });
+      const atStart = element.scrollLeft <= 1;
+      const atEnd = element.scrollLeft >= maxScroll - 1;
+      setScrollState((current) => current.overflow === overflow && current.atStart === atStart && current.atEnd === atEnd
+        ? current
+        : { overflow, atStart, atEnd });
     };
     updateScrollState();
     element.addEventListener("scroll", updateScrollState, { passive: true });

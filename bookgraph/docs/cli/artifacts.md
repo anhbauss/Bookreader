@@ -670,7 +670,10 @@ the `.json` sidecar beside it is the registry record, mirroring
   refused. Readers never trust the stored claim alone: the read tools and the export
   re-check the body against the section's current assets, and the claim only stands
   for asset blocks whose file was never staged (now or after a later re-parse), which
-  no body can link.
+  no body can link. MinerU tables rendered as HTML also count when source table
+  blocks map unambiguously to the HTML tables and the body preserves cell structure,
+  math, numeric values and units. Cell labels and notes may be translated; an extra
+  image of the same table is not required.
 - `notes` (optional): the writer's free-text side channel — QA/checker results,
   terminology decisions, job remarks. Stored only here, never in the body; returned by
   `get_section_translation` / `list_section_artifacts`.

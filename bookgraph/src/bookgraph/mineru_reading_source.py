@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
+from markdown_it.rules_inline import StateInline, backtick
+
 from bookgraph.models import Document, Section
 from bookgraph.parsers.markdown import markdown_reader
 from bookgraph.section_structure import group_reading_sections
@@ -107,22 +109,11 @@ def _rewrite_images(
         )
 
     # Image syntax inside source-code examples is not an asset reference.
-    lines = source.splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line))
-    protected = [
-        (offsets[token.map[0]], offsets[token.map[1]])
-        for token in markdown_reader().parse(source)
-        if token.type in {"fence", "code_block"} and token.map is not None
-    ]
-    protected.extend(
-        (m.start(), m.end())
-        for m in re.finditer(
-            r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)",
-            source,
-        )
-    )
+    # Markdown line maps count newlines, not OCR form feeds or Unicode separators.
+    offsets = [0, *(match.end() for match in re.finditer("\n", source))]
+    if offsets[-1] != len(source):
+        offsets.append(len(source))
+    protected = _code_ranges(source, offsets)
     parts = []
     cursor = 0
     for start, end in sorted(protected):
@@ -134,6 +125,56 @@ def _rewrite_images(
         cursor = end
     parts.append(rewrite(source[cursor:]))
     return "".join(parts)
+
+
+def _code_ranges(source: str, offsets: list[int]) -> list[tuple[int, int]]:
+    """Use Markdown's escape and block rules, retaining exact source positions."""
+    def track_backtick(state: StateInline, silent: bool) -> bool:
+        start, count = state.pos, len(state.tokens)
+        matched = backtick(state, silent)
+        if not silent and len(state.tokens) > count and state.tokens[-1].type == "code_inline":
+            state.tokens[-1].meta["source_range"] = (start, state.pos)
+        return matched
+
+    reader = markdown_reader()
+    reader.inline.ruler.at("backticks", track_backtick)
+    ranges: list[tuple[int, int]] = []
+    cursors: dict[tuple[int, int], int] = {}
+    in_table = False
+    for token in reader.parse(source):
+        if token.type in {"table_open", "table_close"}:
+            in_table = token.type == "table_open"
+        if token.map is None:
+            continue
+        start, end = offsets[token.map[0]], offsets[token.map[1]]
+        if token.type in {"fence", "code_block"}:
+            ranges.append((start, end))
+        elif token.type == "inline":
+            # Lists, blockquotes and table cells strip prefixes from inline input.
+            # Map each retained character back to its position in the raw source.
+            raw = source[start:end]
+            # The table rule also unescapes pipes, including inside code spans.
+            indices = [
+                i for i in range(len(raw))
+                if not (in_table and raw[i:i + 2] == "\\|")
+            ]
+            retained = "".join(raw[i] for i in indices)
+            cursor = cursors.get((start, end), 0)
+            positions: list[int] = []
+            for line in token.content.splitlines(keepends=True):
+                found = retained.find(line, cursor)
+                if found < 0:
+                    if any(child.type == "code_inline" for child in token.children or []):
+                        raise ReadingSourceError("Cannot align inline code with Markdown source")
+                    break
+                positions.extend(start + i for i in indices[found:found + len(line)])
+                cursor = found + len(line)
+            cursors[(start, end)] = cursor
+            for child in token.children or []:
+                span = child.meta.get("source_range")
+                if child.type == "code_inline" and span is not None:
+                    ranges.append((positions[span[0]], positions[span[1] - 1] + 1))
+    return ranges
 
 
 def _heading_ranges(source: str) -> list[tuple[str, int, int]]:

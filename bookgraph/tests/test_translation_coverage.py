@@ -125,7 +125,10 @@ def test_chunked_worker_resumes_and_only_publishes_a_complete_section(tmp_path: 
     with patch("bookgraph.translation_coverage.configured_provider", return_value=failing):
         run_requested_translations(workspace, DOC, LANG)
     assert get_section_translation(workspace, DOC, item.id, LANG).status == "missing"
-    assert "part 2/" in get_translation_coverage(workspace, DOC, LANG).failures[item.id]
+    failure = get_translation_coverage(workspace, DOC, LANG).failures[item.id]
+    assert "Translation part 1/" in failure and "Request timed out." in failure
+    # The first provider request is reusable even though its outer part is incomplete.
+    assert list(tmp_path.rglob("translation.json"))
     resumed = Provider()
     retry_translation_section(workspace, DOC, LANG, item.id)
     with patch("bookgraph.translation_coverage.configured_provider", return_value=resumed):

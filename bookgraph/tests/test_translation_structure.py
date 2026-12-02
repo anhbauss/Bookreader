@@ -333,12 +333,15 @@ Read [the spec](https://spec.example).
 
 def test_parsed_code_is_not_structure_whether_or_not_the_translation_fences_it() -> None:
     section, blocks = _parsed_section(CODE_CHAPTER)
-    assert "```" not in section.text  # the parser strips the fences
+    assert "```html" in section.text  # parsed code keeps its Markdown fences
 
     fenced = CODE_CHAPTER.replace("Wire it up as in [the guide]", "Kết nối như [hướng dẫn]")
     unfenced = (
         "# Kết xuất\n\nKết nối như [hướng dẫn](guide.html#setup):\n\n"
-        + section.text.split("\n\n", 1)[1]
+        + "\n".join(
+            line for line in section.text.split("\n\n", 1)[1].splitlines()
+            if not line.startswith("```")
+        )
     )
 
     for body in (fenced, unfenced):

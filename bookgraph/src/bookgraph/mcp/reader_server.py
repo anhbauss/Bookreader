@@ -7,8 +7,11 @@ only translates service-layer errors for MCP clients.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import Field
 
 from bookgraph.mcp import service
 from bookgraph.mcp.service import (
@@ -24,6 +27,39 @@ from bookgraph.mcp.service import (
 )
 from bookgraph.workspace import WorkspacePaths
 
+_MAX_READER_SECTION_CHARS = 12_000
+
+
+class ReaderSectionView(SectionView):
+    """A bounded page of a section returned to the interactive Reader agent."""
+
+    text_truncated: bool = False
+    text_start_char: int = 0
+    text_end_char: int = 0
+    text_total_chars: int = 0
+
+
+class ReaderSectionContext(SectionContext):
+    """Reader context whose embedded section is safe for an ACP tool result."""
+
+    section: ReaderSectionView
+
+
+def _reader_section(
+    section: SectionView, start_char: int, max_chars: int
+) -> ReaderSectionView:
+    """Make one bounded section page without hiding its original extent."""
+    end_char = min(len(section.text), start_char + max_chars)
+    payload = section.model_dump()
+    payload.update(
+        text=section.text[start_char:end_char],
+        text_truncated=end_char < len(section.text),
+        text_start_char=start_char,
+        text_end_char=end_char,
+        text_total_chars=len(section.text),
+    )
+    return ReaderSectionView(**payload)
+
 READER_SERVER_INSTRUCTIONS = """\
 BookGraph reader tools provide read-only access to segmented documents and their
 concept graph. They cannot create plans, record progress, annotations, or
@@ -38,13 +74,18 @@ def build_server(workspace: WorkspacePaths) -> FastMCP:
 
     @mcp.tool
     def get_section(
-        doc_id: str, section_id: str, include_assets: bool = True, include_blocks: bool = False
-    ) -> SectionView:
-        """Return one section's full reading content by document and section id."""
+        doc_id: str,
+        section_id: str,
+        start_char: Annotated[int, Field(ge=0)] = 0,
+        max_chars: Annotated[
+            int, Field(ge=1, le=_MAX_READER_SECTION_CHARS)
+        ] = _MAX_READER_SECTION_CHARS,
+        include_assets: bool = False,
+    ) -> ReaderSectionView:
+        """Return a bounded section page; use ``text_end_char`` as the next offset."""
         try:
-            return service.get_section(
-                workspace, doc_id, section_id, include_assets, include_blocks
-            )
+            section = service.get_section(workspace, doc_id, section_id, include_assets)
+            return _reader_section(section, start_char, max_chars)
         except ReadingServiceError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -92,11 +133,21 @@ def build_server(workspace: WorkspacePaths) -> FastMCP:
 
     @mcp.tool
     def get_context(
-        doc_id: str, section_id: str, include_assets: bool = True
-    ) -> SectionContext:
-        """Return a section's content, graph neighbourhood, and concepts."""
+        doc_id: str,
+        section_id: str,
+        start_char: Annotated[int, Field(ge=0)] = 0,
+        max_chars: Annotated[
+            int, Field(ge=1, le=_MAX_READER_SECTION_CHARS)
+        ] = _MAX_READER_SECTION_CHARS,
+        include_assets: bool = False,
+    ) -> ReaderSectionContext:
+        """Return a bounded section page with related sections and concepts."""
         try:
-            return service.get_context(workspace, doc_id, section_id, include_assets)
+            context = service.get_context(workspace, doc_id, section_id, include_assets)
+            return ReaderSectionContext(
+                **context.model_dump(exclude={"section"}),
+                section=_reader_section(context.section, start_char, max_chars),
+            )
         except ReadingServiceError as exc:
             raise ToolError(str(exc)) from exc
 
