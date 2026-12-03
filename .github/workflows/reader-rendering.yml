@@ -1,0 +1,37 @@
+name: Reader rendering regression
+on:
+  push:
+    paths: ['fumadocs-editor-dev/apps/reader/**', 'fumadocs-editor-dev/pnpm-lock.yaml', '.github/workflows/reader-rendering.yml']
+  pull_request:
+    paths: ['fumadocs-editor-dev/apps/reader/**', 'fumadocs-editor-dev/pnpm-lock.yaml', '.github/workflows/reader-rendering.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rendering:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fumadocs-editor-dev/apps/reader
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: fumadocs-editor-dev/package.json
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium webkit
+      - run: pnpm test
+      - run: pnpm types:check
+      - run: pnpm test:rendering --workers 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-rendering-report
+          path: |
+            fumadocs-editor-dev/apps/reader/playwright-report/
+            fumadocs-editor-dev/apps/reader/test-results/
+          retention-days: 7
