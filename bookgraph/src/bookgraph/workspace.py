@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -156,7 +157,7 @@ class WorkspacePaths:
 
 def default_config(paths: WorkspacePaths) -> str:
     return f'''# BookGraph workspace config
-output_root = "{paths.root}"
+output_root = {json.dumps(str(paths.root), ensure_ascii=False)}
 
 [parsers]
 default_pdf = "mineru-middle-json"

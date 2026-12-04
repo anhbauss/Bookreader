@@ -29,7 +29,7 @@ def init(
     for directory in workspace.directories():
         directory.mkdir(parents=True, exist_ok=True)
     if not workspace.config.exists():
-        workspace.config.write_text(default_config(workspace))
+        workspace.config.write_text(default_config(workspace), encoding="utf-8")
     typer.echo(f"Initialized BookGraph workspace at {workspace.root}")
 
 

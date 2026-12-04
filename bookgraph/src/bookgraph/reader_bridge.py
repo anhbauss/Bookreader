@@ -96,10 +96,17 @@ class OmpAcpClient:
         existing = self.sessions.get(thread_id)
         if existing:
             return existing
+        # OMP derives its session directory name from cwd. The Windows
+        # extended-length prefix would put a literal '?' in that name.
+        cwd = self.cwd
+        if cwd[:8].upper() == "\\\\?\\UNC\\":
+            cwd = "\\\\" + cwd[8:]
+        else:
+            cwd = re.sub(r"^\\\\\?\\(?=[A-Za-z]:\\)", "", cwd)
         result = await self._request(
             "session/new",
             {
-                "cwd": self.cwd,
+                "cwd": cwd,
                 "mcpServers": [
                     {
                         "type": "http",
