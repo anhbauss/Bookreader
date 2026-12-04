@@ -1,6 +1,11 @@
 name: Build BookGraph installers
 on:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Build only Linux installers
+        type: boolean
+        default: false
   push:
     branches: ['release/desktop-*']
     tags: ['desktop-v*']
@@ -14,11 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            bundles: deb,appimage
-          - os: windows-latest
-            bundles: nsis
+        include: ${{ fromJSON(inputs.linux_only && '[{"os":"ubuntu-24.04","bundles":"deb,appimage"}]' || '[{"os":"ubuntu-24.04","bundles":"deb,appimage"},{"os":"windows-latest","bundles":"nsis"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

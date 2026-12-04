@@ -17,7 +17,7 @@ function renderTokens(nodes: RootContent[]): ReactNode {
 export function HighlightedCode({ source, language }: { source: string; language?: string }) {
   const normalizedLanguage = language?.toLowerCase();
   const tokens = useMemo(() => {
-    if (!normalizedLanguage || !highlighter.registered(normalizedLanguage)) return null;
+    if (!normalizedLanguage || ["text", "txt", "plaintext"].includes(normalizedLanguage) || !highlighter.registered(normalizedLanguage)) return null;
     try { return highlighter.highlight(normalizedLanguage, source).children; }
     catch { return null; }
   }, [source, normalizedLanguage]);

@@ -13,12 +13,21 @@ function legacyMath(value: string): string {
   return normalizeMathSource(expression.replace(/\\([{}])/g, "$1")) + (equationTag ? `\\tag{${equationTag}}` : "");
 }
 
-const RAW_MATH_COMMAND = /\\(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|mathcal|mathit|operatorname|boldsymbol|pmb|stackrel|underset|overset|arg|max|min|widehat|widetilde|hat|bar|overline|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|phi|Omega|Sigma|Phi|leq|leqslant|geq|geqslant|neq|approx|equiv|in|notin|subset|subseteq|cup|cap|to|rightarrow|leftarrow|longleftrightarrow|tag)\b/;
+const RAW_MATH_COMMAND = /\\(?:frac|dfrac|tfrac|sqrt|sum|prod|int|iint|iiint|oint|lim|exp|ln|log|sin|cos|tan|cot|sec|csc|left|right|begin|end|text|mathrm|mathbf|mathbb|mathcal|mathit|operatorname|boldsymbol|pmb|stackrel|underset|overset|arg|max|min|widehat|widetilde|hat|bar|overline|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|phi|Omega|Sigma|Phi|leq|leqslant|geq|geqslant|ne|neq|approx|equiv|in|notin|subset|subseteq|cup|cap|to|rightarrow|leftarrow|longleftrightarrow|tag)\b/;
 
 function rawMath(value: string): boolean {
   // Compatibility for older canonical sections that lost their math delimiters.
   // Require TeX commands, not merely an equals sign in a prose sentence.
-  if (value.includes("\\begin") && !value.trimStart().startsWith("\\begin")) return false;
+  // Bare OCR math is a compatibility heuristic, not permission to typeset prose.
+  // A short Vietnamese opening ("Có", "Vì", …) bypassed the old first-word check
+  // and sent entire paragraphs through MathJax whenever they contained \frac.
+  const outsideCommands = value
+    .replace(/\\(?:begin|end)\{[A-Za-z]+\}/g, "")
+    .replace(/\\(?:text|textrm|textsf|textnormal|mathrm|mathbf|mathbb|mathcal|mathit|operatorname)\s*\{[^{}]*\}/g, "")
+    .replace(/\\[A-Za-z]+/g, "");
+  if (/\p{L}{3,}/u.test(outsideCommands) || Array.from(outsideCommands).some(
+    (character) => character.codePointAt(0)! > 127 && /\p{Script=Latin}/u.test(character),
+  )) return false;
   if (/^\p{L}{3,}(?:\s|:)/u.test(value.trimStart()) || value.includes("\\(")) return false;
   return /\\[a-zA-Z]+/.test(value) && !value.includes("$") &&
     (RAW_MATH_COMMAND.test(value) || /[_^]\s*\\?\{/.test(value)) &&
@@ -52,8 +61,12 @@ export function remarkMineru({ onRanges }: { onRanges: (ranges: SourceRange[]) =
         if (start === undefined || end === undefined) return;
         const raw = source.slice(start, end).trim();
         const bracket = /^\\\[([\s\S]*)\\\]$/.exec(raw);
-        if (bracket || (node.children.every((child) => child.type === "text" || child.type === "emphasis" || child.type === "strong") && rawMath(raw))) {
-          parent.children[index] = mathNode(bracket?.[1] ?? legacyMath(raw), true, node.position);
+        // Some agent replies use [ ... ] for a display equation. Restrict the
+        // fallback to one parsed paragraph, never rewrite the document or code.
+        const plainBracket = /^\[([^\n]+)\]$/.exec(raw);
+        const bracketMath = bracket?.[1] ?? (plainBracket && rawMath(plainBracket[1]) ? plainBracket[1] : undefined);
+        if (bracketMath !== undefined || (node.children.every((child) => child.type === "text" || child.type === "emphasis" || child.type === "strong") && rawMath(raw))) {
+          parent.children[index] = mathNode(bracketMath ?? legacyMath(raw), true, node.position);
           return SKIP;
         }
       }

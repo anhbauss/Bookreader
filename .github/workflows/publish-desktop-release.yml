@@ -10,6 +10,10 @@ on:
         description: Successful Build BookGraph installers run for that tag
         required: true
         type: string
+      linux_only:
+        description: Publish only Linux installers
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: write
@@ -23,6 +27,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.tag }}
       BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      LINUX_ONLY: ${{ inputs.linux_only }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,25 +67,35 @@ jobs:
           version = tag.removeprefix('v')
           out = Path('release-assets')
           out.mkdir()
-          expected = {f'BookGraph_{version}_amd64.deb', f'BookGraph_{version}_amd64.AppImage',
-                      f'BookGraph_{version}_x64-setup.exe'}
+          linux_only = os.environ['LINUX_ONLY'] == 'true'
+          expected = {f'BookGraph_{version}_amd64.deb', f'BookGraph_{version}_amd64.AppImage'}
+          if not linux_only:
+              expected.add(f'BookGraph_{version}_x64-setup.exe')
           artifacts = [p for p in Path('release-artifacts').rglob('*') if p.is_file()]
           if len(artifacts) != len(expected) or {p.name for p in artifacts} != expected:
-              raise SystemExit('Expected exactly the Linux and Windows installers for this version.')
+              raise SystemExit('Installer assets do not match the requested platforms and version.')
           for artifact in artifacts:
               shutil.copy2(artifact, out / artifact.name)
           guide = Path('Bo-cai-BookGraph-0.1.0/HUONG-DAN.txt').read_text()
           guide = guide.split('KIỂM TRA BẢN BUILD')[0].replace('0.1.0', version)
+          if linux_only:
+              start = guide.index('WINDOWS 10/11')
+              end = guide.index('LINUX —')
+              guide = guide[:start] + guide[end:]
           (out / 'HUONG-DAN.txt').write_text(guide)
           shutil.copy2('Bo-cai-BookGraph-0.1.0/THIRD-PARTY-NOTICES.txt', out)
           commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           run_url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['BUILD_RUN_ID']}"
+          windows_host = '' if linux_only else 'Windows build host: GitHub Actions windows-latest x64\n'
+          checks = ('CI checks passed: frozen Linux service and extracted Debian service.\n'
+                    if linux_only else
+                    'CI checks passed: frozen service on both OSes, installed Windows service, extracted Debian service.\n')
           (out / 'BUILD-INFO.txt').write_text(
               f'BookGraph desktop {version}\nSource tag: {tag}\nSource commit: {commit}\n'
               f'Installer build: {run_url}\nLinux build host: GitHub Actions Ubuntu 24.04 x86_64\n'
-              'Windows build host: GitHub Actions windows-latest x64\n'
+              + windows_host +
               'Runtime: bundled Python 3.12 service. No user books, settings or API credentials.\n'
-              'CI checks passed: frozen service on both OSes, installed Windows service, extracted Debian service.\n'
+              + checks +
               'See release notes for source test results and known limitations.\n'
               'Full installed UI flows have not been manually tested on every OS for this release.\n')
           checksums = []

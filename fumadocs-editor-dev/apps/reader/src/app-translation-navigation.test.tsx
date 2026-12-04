@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./app";
+import { loadSection } from "./content";
 import { getSectionTranslation, retrySectionTranslation, type SectionTranslation, type TranslationCoverage } from "./api";
 
 vi.mock("./onboarding", () => ({
@@ -81,4 +82,22 @@ it.each(["pagination", "contents", "keyboard"])("allows %s navigation while tran
   expect(container.querySelector(".bilingual")?.textContent).not.toContain("Vietnamese book.a");
   await act(async () => button("Previous Page").click());
   expect(new URLSearchParams(window.location.search).get("section")).toBe("a");
+});
+
+it("keeps the loaded section mounted when only the reading mode changes", async () => {
+  await act(async () => {
+    root.render(<App />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(loadSection).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.history.pushState({}, "", "?doc=book&section=a&mode=translation");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await Promise.resolve();
+  });
+
+  expect(loadSection).toHaveBeenCalledTimes(1);
+  expect(container.textContent).not.toContain("Loading section");
 });

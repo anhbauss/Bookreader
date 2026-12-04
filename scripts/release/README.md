@@ -20,6 +20,7 @@ Tauri's platform build prerequisites on the **build machine only**.
 The `Build BookGraph installers` GitHub Actions workflow runs these steps on Ubuntu 24.04
 and Windows. It creates downloadable build artifacts and does not publish a public release.
 Run it manually from Actions after the workflow and source have been pushed to GitHub.
+Select `linux_only` to build only the AppImage and Debian package for a Linux release.
 
 ## Publish a new version
 
@@ -27,6 +28,8 @@ Run it manually from Actions after the workflow and source have been pushed to G
 2. Push the source and version tag, then run `Build BookGraph installers` for that tag.
 3. Prepare a draft GitHub release for the tag with changes, checks and known limitations.
 4. Run `Publish BookGraph desktop release` with the tag and successful installer build run ID.
+   For a Linux-only release, also select `linux_only` in the publish workflow. The build
+   and publish platform selections must match.
 
 The publish workflow checks that the build succeeded for the tagged commit, copies the
 Windows and Linux installers directly on GitHub, adds installation instructions, build

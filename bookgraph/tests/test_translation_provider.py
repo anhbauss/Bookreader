@@ -104,6 +104,18 @@ def test_openai_translation_rejects_output_cut_off_by_token_limit() -> None:
             )
 
 
+def test_openai_markdown_repair_requests_sufficient_completion_tokens() -> None:
+    from bookgraph.translation_provider import OpenAICompatibleTranslationProvider
+
+    config = TranslationProviderConfig("openai-compatible", "https://example.test", "model", 120)
+    response = {"choices": [{"message": {"content": '{"title":"Title","content":"Body"}'}}]}
+    with patch("bookgraph.translation_provider._request_json", return_value=response) as request:
+        OpenAICompatibleTranslationProvider(config, "secret").repair_markdown("Body", context="")
+
+    payload = json.loads(request.call_args.args[0].data)
+    assert payload["max_tokens"] == 8192
+
+
 def test_book_metadata_provider_extracts_json_and_bounds_the_excerpt() -> None:
     from bookgraph.translation_provider import OpenAICompatibleTranslationProvider
 

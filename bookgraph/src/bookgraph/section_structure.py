@@ -11,6 +11,9 @@ from bookgraph.models import Section
 from bookgraph.workspace import WorkspacePaths
 
 _NUMBER = re.compile(r"^(\d+(?:\.\d+)+)\.?\s+\S")
+_HYPHEN_NUMBER = re.compile(r"^(\d+)-(\d+(?:\.\d+)*)\.?\s+\S")
+_CHAPTER_EXTRAS = {"chapter contents", "objectives", "problems", "exercises"}
+_CHAPTER_SUMMARY = re.compile(r"^chapter\s+\d+\s+summary$", re.I)
 _AUXILIARY = re.compile(
     r"^(references|bibliography|acknowledg(?:ment|ments|ement|ements)|"
     r"symbols and acronyms|symbols|acronyms|appendix|[A-Z]\.\d+\s+appendix)\b",
@@ -46,16 +49,21 @@ def section_aliases(sections: list[Section]) -> dict[str, str]:
     return {old: section.id for section in sections for old in merged_ids(section)}
 
 
-def _number(section: Section) -> tuple[int, int] | None:
+def _number(section: Section, hyphenated: bool = False) -> tuple[int, int] | None:
+    if hyphenated:
+        match = _HYPHEN_NUMBER.match(section.title.strip())
+        return (int(match[1]), 1 + len(match[2].split("."))) if match else None
     match = _NUMBER.match(section.title.strip())
     return (int(match[1].split(".")[0]), len(match[1].split("."))) if match else None
 
 
-def _chapter_candidates(sections: list[Section]) -> dict[int, int]:
+def _chapter_candidates(
+    sections: list[Section], hyphenated: bool = False
+) -> dict[int, int]:
     chapters: dict[int, int] = {}
     previous_number = -1
     for index, section in enumerate(sections):
-        number = _number(section)
+        number = _number(section, hyphenated)
         if number is None:
             continue
         chapter, _ = number
@@ -71,6 +79,14 @@ def _chapter_candidates(sections: list[Section]) -> dict[int, int]:
                     re.I,
                 )
                 and sections[i].title.strip()
+                and not (
+                    hyphenated and (
+                        sections[i].title.strip().casefold() in _CHAPTER_EXTRAS
+                        or _CHAPTER_SUMMARY.match(sections[i].title.strip())
+                        or _NUMBER.match(sections[i].title.strip())
+                        or re.match(r"^section\s+\d", sections[i].title.strip(), re.I)
+                    )
+                )
             ]
             if candidates:
                 chapters[chapter] = candidates[-1]
@@ -86,13 +102,20 @@ def group_reading_sections(sections: list[Section], split_depth: int = 2) -> lis
     table bodies. Canonical ids and all source block ids survive in group metadata.
     Books with no numbered structure retain the established heading behavior.
     """
+    # In books using N-N headings, N.N usually identifies exercises, not sections.
+    # Require multiple headings before selecting this alternative numbering style.
+    hyphen_count = sum(bool(_HYPHEN_NUMBER.match(s.title.strip())) for s in sections)
+    decimal_count = sum(bool(_NUMBER.match(s.title.strip())) for s in sections)
+    hyphenated = hyphen_count >= 2 and hyphen_count > decimal_count
     if (
         not sections
-        or not any(_number(section) for section in sections)
+        or not any(_number(section, hyphenated) for section in sections)
         or all(section.metadata.get("segmenter") == "mineru-structured" for section in sections)
     ):
         return sections
-    chapter_indices = {index: number for number, index in _chapter_candidates(sections).items()}
+    chapter_indices = {
+        index: number for number, index in _chapter_candidates(sections, hyphenated).items()
+    }
     grouped: list[Section] = []
     owner: Section | None = None
     parts: list[Section] = []
@@ -129,7 +152,7 @@ def group_reading_sections(sections: list[Section], split_depth: int = 2) -> lis
     for index, section in enumerate(sections):
         title = section.title.strip()
         normalized = title.casefold()
-        number = _number(section)
+        number = _number(section, hyphenated)
         level = min(number[1], 6) if number else 3
         boundary = False
         if index in chapter_indices:
@@ -152,7 +175,11 @@ def group_reading_sections(sections: list[Section], split_depth: int = 2) -> lis
             level = 3
         elif number:
             level, boundary = min(number[1], 6), number[1] <= split_depth
-        elif _AUXILIARY.match(title):
+        elif _AUXILIARY.match(title) or (
+            hyphenated and (
+                normalized in {"problems", "exercises"} or _CHAPTER_SUMMARY.match(title)
+            )
+        ):
             level, boundary = 2 if chapter_title else 1, True
         elif owner is None or (chapter_title is None and front_mode is None):
             level, boundary = 1, True

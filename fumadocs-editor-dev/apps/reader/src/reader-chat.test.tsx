@@ -87,6 +87,37 @@ it("keeps completed turns when the reader sends another question", async () => {
   expect(container.querySelectorAll(".reader-chat-markdown")).toHaveLength(2);
 });
 
+it("collapses a long sent prompt until the reader expands it", async () => {
+  await act(async () => {
+    root.render(<ReaderChat open onClose={() => {}} context={{ docId: "book", sectionId: "chapter", title: "Chapter", outline: ["Chapter"], selection: null }} />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const prompt = `Start ${"detail ".repeat(60)}End`;
+  const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    descriptor?.set?.call(textarea, prompt);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+
+  const question = container.querySelector(".reader-chat-user-turn p")!;
+  const toggle = container.querySelector(".reader-chat-prompt-toggle") as HTMLButtonElement;
+  expect(question.textContent).not.toBe(prompt);
+  expect(question.textContent).toContain("…");
+  expect(toggle.textContent).toBe("Show more");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+  await act(async () => toggle.click());
+  expect(question.textContent).toBe(prompt);
+  expect(toggle.textContent).toBe("Show less");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+});
+
 it("restores a saved session and starts a fresh session", async () => {
   await act(async () => {
     root.render(<ReaderChat open onClose={() => {}} context={{ docId: "book", sectionId: "chapter", title: "Chapter", outline: ["Chapter"], selection: null }} />);
