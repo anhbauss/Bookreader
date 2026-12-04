@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,23 @@ from typer.testing import CliRunner
 
 from bookgraph.cli import app
 from bookgraph.cli._config import load_config
-from bookgraph.workspace import WorkspacePaths
+from bookgraph.workspace import WorkspacePaths, default_config
+
+
+def test_default_config_preserves_windows_path() -> None:
+    root = Path(r'C:\Users\Reader\Thư viện')
+    assert tomllib.loads(default_config(WorkspacePaths(root)))["output_root"] == str(root)
+
+
+def test_load_config_accepts_legacy_generated_windows_path(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path)
+    workspace.config.write_text(
+        '# BookGraph workspace config\n'
+        r'output_root = "C:\Users\Reader\Thư viện"' '\n'
+        '[translation]\nmodel = "test-model"\n',
+        encoding="utf-8",
+    )
+    assert load_config(workspace).translation.model == "test-model"
 
 
 def _init_workspace(tmp_path: Path) -> CliRunner:

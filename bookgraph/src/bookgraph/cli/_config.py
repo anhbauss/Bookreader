@@ -84,8 +84,23 @@ def load_config(workspace: WorkspacePaths) -> BookGraphConfig:
         if tomllib is None:  # pragma: no cover
             raise typer.BadParameter("Python tomllib is required to read bookgraph.toml")
         try:
-            payload = tomllib.loads(workspace.config.read_text())
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+            source = workspace.config.read_text(encoding="utf-8")
+            try:
+                payload = tomllib.loads(source)
+            except tomllib.TOMLDecodeError:
+                header, _, remainder = source.partition("\n")
+                output_root, _, settings = remainder.partition("\n")
+                # Older generated configs interpolated Windows paths without escaping.
+                # The workspace location is supplied by the caller, so this field is unused.
+                if (
+                    header != "# BookGraph workspace config"
+                    or not output_root.startswith('output_root = "')
+                    or not output_root.endswith('"')
+                    or "\\" not in output_root
+                ):
+                    raise
+                payload = tomllib.loads("\n\n" + settings)
+        except (OSError, ValueError) as exc:
             raise typer.BadParameter(f"Invalid workspace config: {workspace.config}: {exc}") from exc
 
     return BookGraphConfig(
