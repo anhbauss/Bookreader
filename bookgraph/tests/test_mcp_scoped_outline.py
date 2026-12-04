@@ -84,6 +84,28 @@ def test_get_outline_defaults_to_the_full_document(tmp_path: Path) -> None:
     assert outline.truncated is False
 
 
+def test_get_outline_reads_utf8_manifest_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = WorkspacePaths(tmp_path)
+    title = "Ch\u01b0\u01a1ng 1: \u201cMa tr\u1eadn\u201d"
+    section = _sections()[0].model_copy(update={"title": title, "heading_path": [title]})
+    write_sections([section], workspace.sources_sections / "doc")
+
+    read_text = Path.read_text
+
+    def read_text_with_windows_default(
+        path: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        return read_text(path, encoding=encoding or "cp1252", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_windows_default)
+
+    outline = service.get_outline(workspace, "doc")
+
+    assert [node.title for node in outline.nodes] == [title]
+
+
 @pytest.mark.parametrize("build_index", [False, True])
 def test_get_outline_max_depth_limits_tree_depth(tmp_path: Path, build_index: bool) -> None:
     workspace = _workspace(tmp_path, build_index=build_index)

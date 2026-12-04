@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+from pathlib import Path
 
 from bookgraph.mcp import service
 from bookgraph.mcp.errors import InvalidIdError, ReadingServiceError, SectionNotFoundError
@@ -32,18 +33,19 @@ def reading_position(
                 ).id
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # Readers always see a complete record, including during a crash.
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=path.parent, suffix=".tmp", delete=False
-                ) as stream:
-                    temporary = stream.name
-                    try:
+                stream = tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+                )
+                temporary = Path(stream.name)
+                try:
+                    with stream:
                         json.dump({"section_id": section_id}, stream)
                         stream.flush()
                         os.fsync(stream.fileno())
-                        os.replace(temporary, path)
-                    finally:
-                        if os.path.exists(temporary):
-                            os.unlink(temporary)
+                    # Windows requires the temporary file to be closed before renaming it.
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
         elif path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
             section_id = saved["section_id"]
