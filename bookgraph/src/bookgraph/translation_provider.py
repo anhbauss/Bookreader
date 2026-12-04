@@ -430,6 +430,10 @@ class OpenAICompatibleTranslationProvider:
     def _repair_markdown(self, prompt: str) -> tuple[str, str]:
         payload = {
             "model": self._model,
+            # Repairs reproduce the complete chunk inside a JSON string. Compatible
+            # gateways otherwise use a short default completion limit, truncating
+            # valid 4,000-character repair parts before their completion marker.
+            "max_tokens": 8192,
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [

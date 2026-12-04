@@ -231,7 +231,10 @@ function ReaderApp({ onBackToLibrary }: { onBackToLibrary: () => void }) {
 
   useEffect(() => {
     const updateLocation = () => {
-      setLocation(route());
+      const nextLocation = route();
+      setLocation((current) => current.docId === nextLocation.docId && current.sectionId === nextLocation.sectionId
+        ? current
+        : nextLocation);
       setMode(resolveReadingMode(new URLSearchParams(window.location.search).get("mode")));
     };
     window.addEventListener("popstate", updateLocation);

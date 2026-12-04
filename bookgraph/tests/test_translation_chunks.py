@@ -159,6 +159,11 @@ def test_a_corrupt_checkpoint_is_retranslated(tmp_path: Path) -> None:
     data = json.loads(checkpoint.read_text())
     data["translation"] = "Damaged content"
     checkpoint.write_text(json.dumps(data))
+    # With no valid request-level backup either, the provider must be called again.
+    for request in tmp_path.rglob("translation.json"):
+        payload = json.loads(request.read_text())
+        payload["translation"] = "Damaged request"
+        request.write_text(json.dumps(payload))
     provider = Provider()
     body, _ = translate_in_chunks(workspace, section("English text."), "vi", provider, CONFIG)
     assert body == "Vietnamese text."
@@ -287,3 +292,72 @@ def test_provider_request_errors_are_not_automatically_retried(tmp_path: Path) -
     with pytest.raises(ReadingServiceError, match="provider request failed"):
         translate_in_chunks(WorkspacePaths(tmp_path), section("English."), "vi", provider, CONFIG)
     assert len(provider.calls) == 1
+
+
+def test_invalid_large_part_falls_back_to_smaller_protected_parts(tmp_path: Path) -> None:
+    class LengthSensitiveProvider(Provider):
+        def translate_section(self, source: str, *, target_language: str) -> str:
+            self.calls.append(source)
+            if len(source) > 1500:
+                return "Vietnamese response missing markers."
+            return source.replace("English", "Vietnamese")
+
+    source = "\n\n".join(f"English paragraph {i}: " + "words " * 30 + "$x_i$." for i in range(12))
+    provider = LengthSensitiveProvider()
+    body, _ = translate_in_chunks(WorkspacePaths(tmp_path), section(source), "vi", provider, CONFIG)
+    assert body == source.replace("English", "Vietnamese")
+    assert sum(len(call) > 1500 for call in provider.calls) == 3
+    assert len(provider.calls) < 10
+    assert len(list(tmp_path.rglob("part-*.json"))) == 1
+
+
+def test_unsplittable_large_part_stops_after_three_attempts(tmp_path: Path) -> None:
+    class InvalidProvider(Provider):
+        def translate_section(self, source: str, *, target_language: str) -> str:
+            self.calls.append(source)
+            return "Invalid response."
+
+    source = "| English | Value |\n|---|---|\n" + "| English words | $x$ |\n" * 100
+    provider = InvalidProvider()
+    with pytest.raises(ReadingServiceError, match="3 attempts"):
+        translate_in_chunks(WorkspacePaths(tmp_path), section(source), "vi", provider, CONFIG)
+    assert len(provider.calls) == 3
+
+
+def test_source_verified_migration_plan_reuses_previously_translated_spans(tmp_path: Path) -> None:
+    import json
+
+    from bookgraph.translation_chunks import _digest, _write_checkpoint
+
+    text = "English first.\n\nEnglish second."
+    workspace = WorkspacePaths(tmp_path)
+    translate_in_chunks(workspace, section(text), "vi", Provider(), CONFIG)
+    folder = next(tmp_path.rglob("part-00001.json")).parent
+    pieces = ["English first.\n\n", "English second."]
+    _write_checkpoint(folder / "part-00001.json", pieces[0], "Vietnamese first.\n\n")
+    (folder / "chunk-plan.json").write_text(json.dumps({
+        "source_hash": _digest(text), "lengths": [len(p) for p in pieces],
+    }))
+    provider = Provider()
+    body, _ = translate_in_chunks(workspace, section(text), "vi", provider, CONFIG)
+    assert body == text.replace("English", "Vietnamese")
+    assert len(provider.calls) == 1
+    assert "English first" not in provider.calls[0]
+
+
+def test_migration_plan_cannot_split_a_formula(tmp_path: Path) -> None:
+    import json
+
+    from bookgraph.translation_chunks import _digest
+
+    text = "English $x+y$ text."
+    workspace = WorkspacePaths(tmp_path)
+    translate_in_chunks(workspace, section(text), "vi", Provider(), CONFIG)
+    folder = next(tmp_path.rglob("part-00001.json")).parent
+    (folder / "chunk-plan.json").write_text(json.dumps({
+        "source_hash": _digest(text), "lengths": [10, len(text) - 10],
+    }))
+    provider = Provider()
+    body, _ = translate_in_chunks(workspace, section(text), "vi", provider, CONFIG)
+    assert body == text.replace("English", "Vietnamese")
+    assert provider.calls == []

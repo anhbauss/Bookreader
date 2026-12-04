@@ -71,7 +71,14 @@ article h1 { margin: 7px 0 10px; color: #0f172a; font-size: clamp(2rem, 5vw, 3.0
 @media (prefers-reduced-motion: reduce) { .reader-experience .reader-insights.reader-insights-drawer { transition: none; } }
 
 /* Fenced code uses its own dark palette, independent of the book text theme. */
+.reader-experience .markdown .code-block pre { margin: 0; border: 0; border-radius: 0; background: #0b1220; color: #e2e8f0; }
 .reader-experience .markdown .code-block pre code { color: #e2e8f0; background: transparent; }
+
+/* Plain text keeps a white background and dark text, including inside chat. */
+.reader-experience .markdown .code-block:has(pre > code:not(.hljs)) { border-color: #d1d5db; background: #fff; box-shadow: none; }
+.reader-experience .markdown .code-block:has(pre > code:not(.hljs)) .code-language { border-bottom-color: #d1d5db; background: #f3f4f6; color: #374151; }
+.reader-experience .markdown .code-block:has(pre > code:not(.hljs)) pre { background: #fff; color: #111; }
+.reader-experience .markdown .code-block pre > code:not(.hljs) { color: #111; }
 
 /* Syntax colors keep a consistent contrast against the fenced code background. */
 .code-block .hljs-keyword, .code-block .hljs-selector-tag, .code-block .hljs-literal { color: #c4b5fd; }

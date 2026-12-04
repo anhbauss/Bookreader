@@ -203,3 +203,39 @@ def test_failed_publish_rolls_back_previous_generated_data(
     with pytest.raises(OSError, match="simulated"):
         build_reading_workspace(workspace)
     assert (manifest.read_bytes(), document.read_bytes()) == before
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Syst\\`eme Internationale\n\n![Figure](images/same.jpg)\n\nAmp\\`ere's law.",
+        "OCR\fseparator\n\n`![Example](images/not-an-asset.jpg)`\n\n"
+        "![Figure](images/same.jpg)",
+        "`Unclosed opener\n\n![Figure](images/same.jpg)\n\nSeparate paragraph`",
+        "`code\n![Example](images/not-an-asset.jpg)`\n\n![Figure](images/same.jpg)",
+        "`![Example](images/not-an-asset.jpg)\\`\n\n![Figure](images/same.jpg)",
+        "\\\\`![Example](images/not-an-asset.jpg)`\n\n![Figure](images/same.jpg)",
+        "> `code\n> ![Example](images/not-an-asset.jpg)`\n\n![Figure](images/same.jpg)",
+        "| Example | Figure |\n|---|---|\n"
+        "| `![](images/not-an-asset.jpg)` | ![](images/same.jpg) |\n",
+        "| Example | Figure |\n|---|---|\n"
+        "| `a\\|b ![](images/not-an-asset.jpg)` | ![](images/same.jpg) |\n",
+        "~~~markdown\n![Example](images/not-an-asset.jpg)\n~~~\n\n"
+        "![Figure](images/same.jpg)",
+        "    ![Example](images/not-an-asset.jpg)\n\n![Figure](images/same.jpg)",
+    ],
+    ids=[
+        "ocr-accents", "ocr-form-feed", "separate-paragraphs", "multiline-code",
+        "code-ending-backslash",
+        "even-backslashes", "blockquote-code", "table-code", "table-code-pipe",
+        "fenced-code", "indented-code",
+    ],
+)
+def test_image_rewrite_uses_markdown_code_boundaries(source: str) -> None:
+    from bookgraph.mineru_reading_source import _rewrite_images
+
+    missing: set[str] = set()
+    rewritten = _rewrite_images(
+        source, "batch-001", {("batch-001", "same.jpg"): "images/batch-001--same.jpg"}, missing
+    )
+    assert rewritten == source.replace("images/same.jpg", "images/batch-001--same.jpg")
+    assert missing == set()

@@ -33,6 +33,7 @@ type ArchivedTurn = {
 
 type SessionTurn = { question: string; response: string; error: string | null };
 const unavailableConfig: ReaderBridgeConfig = { bridgeUrl: null, bridgeCapabilityToken: null };
+const collapsedPromptLength = 320;
 
 const chatWidthKey = "bookgraph-reader-chat-width";
 const minimumChatWidth = 300;
@@ -280,20 +281,20 @@ export function ReaderChat({ context, open, onClose }: ReaderChatProps) {
 }
 
 function ReaderChatTurn({ question, response, tools, error, selection, working = false, permission = null, onPermission }: ArchivedTurn & { selection?: string; working?: boolean; permission?: PermissionRequest | null; onPermission?: (requestId: string, optionId: string) => void }) {
-  return <><div className="reader-chat-user-turn">{selection && <blockquote>{selection}</blockquote>}<p>{question}</p></div>
+  const [promptExpanded, setPromptExpanded] = useState(false);
+  const promptIsLong = question.length > collapsedPromptLength;
+  const displayedPrompt = promptExpanded || !promptIsLong ? question : `${question.slice(0, collapsedPromptLength).trimEnd()}…`;
+
+  useEffect(() => { setPromptExpanded(false); }, [question]);
+
+  return <><div className="reader-chat-user-turn">{selection && <blockquote>{selection}</blockquote>}<p>{displayedPrompt}</p>{promptIsLong && <button type="button" className="reader-chat-prompt-toggle" aria-expanded={promptExpanded} onClick={() => setPromptExpanded((expanded) => !expanded)}>{promptExpanded ? "Show less" : "Show more"}</button>}</div>
     {(response || tools.length > 0 || permission || error || working) && <section className="reader-chat-agent-turn"><span className="reader-chat-logo"><Bot size={14} /></span><div className="reader-chat-agent-body">
       {tools.length > 0 && <ol className="reader-chat-tools" aria-label="Tool activity">{tools.map((tool) => <li key={tool.id} data-status={tool.status}><details><summary><span>{tool.name}</span><i>{tool.status === "running" ? "Working" : "Complete"}</i></summary>{(tool.argumentsText || tool.resultText) && <pre>{tool.resultText || tool.argumentsText}</pre>}{tool.citations.length > 0 && <ul>{tool.citations.map((citation) => <li key={citation.href}><a href={citation.href} target="_blank" rel="noreferrer">{citation.label}</a></li>)}</ul>}</details></li>)}</ol>}
-      {response && <MarkdownArticle source={normalizeAgentMath(response)} className={`reader-chat-response reader-chat-markdown ${working ? "streaming" : ""}`} />}
+      {response && <MarkdownArticle source={response} className={`reader-chat-response reader-chat-markdown ${working ? "streaming" : ""}`} />}
       {working && !response && !tools.length && <p className="reader-chat-working">OMP is thinking…</p>}
       {permission && onPermission && <section className="reader-chat-permission" aria-label={`Permission request for ${permission.toolName}`}><p><strong>OMP needs permission</strong> to use {permission.toolName}.</p><div>{permission.options.map((option) => <button key={option.optionId} type="button" className={option.kind.startsWith("allow") ? "allow" : ""} onClick={() => onPermission(permission.requestId, option.optionId)}>{option.name}</button>)}</div></section>}
       {error && <p className="reader-chat-error" role="alert">{error}</p>}
     </div></section>}</>;
-}
-
-function normalizeAgentMath(source: string): string {
-  return source
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expression: string) => `$$\n${expression.trim()}\n$$`)
-    .replace(/^\[\s*([^\n]*\\(?:[A-Za-z]+|\\)[^\n]*)\s*\]$/gm, (_match, expression: string) => `$$\n${expression.trim()}\n$$`);
 }
 
 function turnToArchived(turn: SessionTurn): ArchivedTurn {
